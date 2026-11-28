@@ -339,6 +339,7 @@
     dom.btnBackSim = $("btn-back-sim");
 
     dom.liveMjpegImg = $("live-mjpeg-img");
+    dom.liveFrameCanvas = $("live-frame-canvas");
     dom.liveMediaCaption = $("live-media-caption");
     dom.liveControls = $("live-controls");
     dom.liveJobStatusText = $("live-job-status-text");
@@ -2061,8 +2062,297 @@
       });
   }
 
+  /* ---------------------------------------------------------------------- */
+  /* 实时帧流：WebSocket 二进制 JPEG -> canvas，MJPEG <img> 继续作为兜底      */
+  /* ---------------------------------------------------------------------- */
+
+  var LIVE_FRAME_RECONNECT_DELAYS_MS = [500, 1000, 2000, 5000];
+
+  var liveFrameStream = {
+    jobId: null,
+    token: 0,
+    ws: null,
+    active: false,
+    shown: false,
+    ctx: null,
+    decodeBusy: false,
+    pendingBlob: null,
+    rafId: null,
+    retryIndex: 0,
+    retryTimerId: null
+  };
+
+  function liveFrameStreamReady() {
+    if (typeof window === "undefined") return false;
+    var canvas = dom.liveFrameCanvas;
+    if (!canvas || typeof canvas.getContext !== "function") return false;
+    if (typeof window.WebSocket !== "function") return false;
+    if (typeof window.createImageBitmap !== "function") return false;
+    var loc = window.location;
+    if (!loc || !loc.host) return false;
+    return true;
+  }
+
+  function liveFrameStreamUrl(jobId) {
+    var protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
+    return protocol + "//" + window.location.host + "/ws/jobs/" + encodeURIComponent(jobId) + "/frames";
+  }
+
+  function isLiveFrameStreamRendering() {
+    return Boolean(liveFrameStream.active && liveFrameStream.shown);
+  }
+
+  function hideLiveFrameCanvas() {
+    liveFrameStream.shown = false;
+    if (dom.liveFrameCanvas) {
+      dom.liveFrameCanvas.hidden = true;
+    }
+  }
+
+  function showLiveFrameCanvas() {
+    if (dom.liveMjpegImg) {
+      dom.liveMjpegImg.hidden = true;
+    }
+    if (dom.liveFrameCanvas) {
+      dom.liveFrameCanvas.hidden = false;
+    }
+    liveFrameStream.shown = true;
+  }
+
+  function clearLiveFrameRetry() {
+    if (liveFrameStream.retryTimerId !== null) {
+      window.clearTimeout(liveFrameStream.retryTimerId);
+      liveFrameStream.retryTimerId = null;
+    }
+  }
+
+  function cancelLiveFramePump() {
+    if (liveFrameStream.rafId === null) return;
+    if (typeof window.cancelAnimationFrame === "function") {
+      window.cancelAnimationFrame(liveFrameStream.rafId);
+    }
+    liveFrameStream.rafId = null;
+  }
+
+  function closeLiveFrameSocket() {
+    var socket = liveFrameStream.ws;
+    liveFrameStream.ws = null;
+    if (!socket) return;
+    socket.onopen = null;
+    socket.onmessage = null;
+    socket.onerror = null;
+    socket.onclose = null;
+    try {
+      socket.close();
+    } catch (_err) {
+      /* 已关闭 */
+    }
+  }
+
+  // 停止/切换作业、切出实时模式、页面卸载时调用：断开连接并清理重连与解码队列
+  function detachLiveFrameStream(options) {
+    var keepFrame = Boolean(options && options.preserveFrame);
+    liveFrameStream.token += 1;
+    liveFrameStream.active = false;
+    liveFrameStream.jobId = null;
+    liveFrameStream.pendingBlob = null;
+    liveFrameStream.decodeBusy = false;
+    liveFrameStream.retryIndex = 0;
+    cancelLiveFramePump();
+    clearLiveFrameRetry();
+    closeLiveFrameSocket();
+    if (!keepFrame) {
+      hideLiveFrameCanvas();
+    }
+  }
+
+  function drawLiveFrame(bitmap) {
+    var canvas = dom.liveFrameCanvas;
+    if (!canvas || !bitmap) return false;
+    var width = bitmap.width || 0;
+    var height = bitmap.height || 0;
+    if (width < 1 || height < 1) return false;
+    if (!liveFrameStream.ctx) {
+      try {
+        liveFrameStream.ctx = canvas.getContext("2d");
+      } catch (_err) {
+        liveFrameStream.ctx = null;
+      }
+      if (!liveFrameStream.ctx) return false;
+    }
+    // 画布尺寸只在首帧（或服务端改变帧尺寸）时设置，避免每帧重新分配
+    if (canvas.width !== width || canvas.height !== height) {
+      canvas.width = width;
+      canvas.height = height;
+    }
+    liveFrameStream.ctx.drawImage(bitmap, 0, 0, width, height);
+    return true;
+  }
+
+  function pumpLiveFrameDecode() {
+    if (!liveFrameStream.active || liveFrameStream.decodeBusy) return;
+    var blob = liveFrameStream.pendingBlob;
+    if (!blob) return;
+    liveFrameStream.pendingBlob = null; // 只保留最新帧，积压帧直接丢弃
+    liveFrameStream.decodeBusy = true;
+    var token = liveFrameStream.token;
+    var released = false;
+    var release = function () {
+      if (released) return;
+      released = true;
+      if (token !== liveFrameStream.token) return;
+      liveFrameStream.decodeBusy = false;
+      if (!liveFrameStream.active || !liveFrameStream.pendingBlob) return;
+      if (liveFrameStream.rafId !== null) return;
+      var next = function () {
+        liveFrameStream.rafId = null;
+        pumpLiveFrameDecode();
+      };
+      if (typeof window.requestAnimationFrame === "function") {
+        liveFrameStream.rafId = window.requestAnimationFrame(next);
+      } else {
+        liveFrameStream.rafId = window.setTimeout(next, 16);
+      }
+    };
+    var pending;
+    try {
+      pending = window.createImageBitmap(blob);
+    } catch (_err) {
+      release();
+      return;
+    }
+    pending
+      .then(function (bitmap) {
+        try {
+          if (token !== liveFrameStream.token || !liveFrameStream.active) return;
+          if (!drawLiveFrame(bitmap)) return;
+          liveFrameStream.retryIndex = 0; // 收到可用帧后才重置退避
+          if (!liveFrameStream.shown) {
+            showLiveFrameCanvas(); // 首帧解码成功后才切换显示，避免白屏闪烁
+          }
+        } finally {
+          if (bitmap && typeof bitmap.close === "function") {
+            bitmap.close();
+          }
+        }
+      })
+      .catch(function () {
+        /* 单帧损坏/解码失败：丢弃这一帧，等待下一帧 */
+      })
+      .then(release, release);
+  }
+
+  function handleLiveFrameMessage(event) {
+    if (!liveFrameStream.active) return;
+    var data = event ? event.data : null;
+    if (!data || typeof data === "string") return;
+    liveFrameStream.pendingBlob = data;
+    pumpLiveFrameDecode();
+  }
+
+  // 连接失败/被关闭时回到改动前的 MJPEG <img> 行为
+  function fallbackLiveFrameToMjpeg() {
+    hideLiveFrameCanvas();
+    var img = dom.liveMjpegImg;
+    var jobId = state.liveJob.jobId;
+    if (!img || !jobId || state.mode !== "live") return;
+    img.hidden = false;
+    var fallbackSrc = "/api/jobs/" + encodeURIComponent(jobId) + "/mjpeg";
+    if (img.getAttribute("src") !== fallbackSrc) {
+      img.src = fallbackSrc;
+    }
+  }
+
+  function scheduleLiveFrameReconnect(jobId) {
+    if (!liveFrameStream.active || !jobId) return;
+    if (state.mode !== "live" || state.liveJob.jobId !== jobId) return;
+    if (liveFrameStream.retryTimerId !== null) return;
+    var maxIndex = LIVE_FRAME_RECONNECT_DELAYS_MS.length - 1;
+    var index = Math.min(liveFrameStream.retryIndex, maxIndex);
+    var delay = LIVE_FRAME_RECONNECT_DELAYS_MS[index];
+    if (liveFrameStream.retryIndex < maxIndex) {
+      liveFrameStream.retryIndex += 1;
+    }
+    liveFrameStream.retryTimerId = window.setTimeout(function () {
+      liveFrameStream.retryTimerId = null;
+      if (!liveFrameStream.active || state.mode !== "live" || state.liveJob.jobId !== jobId) return;
+      openLiveFrameSocket(jobId);
+    }, delay);
+  }
+
+  function handleLiveFrameSocketLost(socket) {
+    if (liveFrameStream.ws !== socket) return; // 已处理过或被新连接取代
+    liveFrameStream.ws = null;
+    socket.onopen = null;
+    socket.onmessage = null;
+    socket.onerror = null;
+    socket.onclose = null;
+    try {
+      socket.close();
+    } catch (_err) {
+      /* 已关闭 */
+    }
+    if (!liveFrameStream.active || state.mode !== "live" || state.liveJob.jobId !== liveFrameStream.jobId) {
+      return;
+    }
+    fallbackLiveFrameToMjpeg();
+    scheduleLiveFrameReconnect(liveFrameStream.jobId);
+  }
+
+  function openLiveFrameSocket(jobId) {
+    if (!liveFrameStream.active || !jobId) return;
+    if (!liveFrameStreamReady()) return;
+    if (state.mode !== "live" || state.liveJob.jobId !== jobId) return;
+    var token = liveFrameStream.token;
+    var socket;
+    try {
+      socket = new window.WebSocket(liveFrameStreamUrl(jobId));
+    } catch (_err) {
+      fallbackLiveFrameToMjpeg();
+      scheduleLiveFrameReconnect(jobId);
+      return;
+    }
+    socket.binaryType = "blob";
+    liveFrameStream.ws = socket;
+    socket.onopen = function () {
+      if (token === liveFrameStream.token) return;
+      try {
+        socket.close();
+      } catch (_err) {
+        /* 已关闭 */
+      }
+    };
+    socket.onmessage = function (event) {
+      if (token !== liveFrameStream.token || liveFrameStream.ws !== socket) return;
+      handleLiveFrameMessage(event);
+    };
+    socket.onerror = function () {
+      handleLiveFrameSocketLost(socket);
+    };
+    socket.onclose = function () {
+      handleLiveFrameSocketLost(socket);
+    };
+  }
+
+  // 启动实时任务时调用：MJPEG <img> 已先设置好，WebSocket 首帧成功后才切到 canvas
+  function attachLiveFrameStream(jobId) {
+    if (!jobId) return false;
+    if (!liveFrameStreamReady()) {
+      detachLiveFrameStream();
+      return false;
+    }
+    if (state.mode !== "live" || state.liveJob.jobId !== jobId) return false;
+    detachLiveFrameStream(); // 关闭上一个连接，避免泄漏多个 WS
+    liveFrameStream.active = true;
+    liveFrameStream.jobId = jobId;
+    liveFrameStream.retryIndex = 0;
+    openLiveFrameSocket(jobId);
+    return true;
+  }
+
   function stopLiveJobPolling(options) {
     state.liveJob.pollToken += 1;
+    detachLiveFrameStream({ preserveFrame: Boolean(options && options.preserveFrame) });
     if (state.liveJob.pollTimerId !== null) {
       window.clearTimeout(state.liveJob.pollTimerId);
       state.liveJob.pollTimerId = null;
@@ -2110,6 +2400,8 @@
       };
       dom.liveMjpegImg.src = "/api/jobs/" + encodeURIComponent(job.job_id) + "/mjpeg";
     }
+    // 先保留 <img> 的 MJPEG 兜底，再尝试 WebSocket 帧流；WS 首帧成功后才隐藏 <img>
+    attachLiveFrameStream(job.job_id);
     dom.liveMediaCaption.textContent = "实时流 · " + job.job_id;
     dom.liveJobStatusText.textContent = "状态: " + job.status + " · 0 帧";
     dom.btnStopJob.disabled = false;
@@ -2242,7 +2534,7 @@
           }
         }
 
-        if (dom.liveMjpegImg && statusObj.has_latest_frame) {
+        if (dom.liveMjpegImg && statusObj.has_latest_frame && !isLiveFrameStreamRendering()) {
           dom.liveMjpegImg.hidden = false;
         }
 
@@ -4537,6 +4829,12 @@
     }
 
     document.addEventListener("keydown", handleGlobalKeydown);
+    window.addEventListener("beforeunload", function () {
+      detachLiveFrameStream();
+    });
+    window.addEventListener("pagehide", function () {
+      detachLiveFrameStream();
+    });
     document.addEventListener("visibilitychange", function () {
       if (document.visibilityState === "visible" && state.replay.playing && state.replay.data) {
         resetReplayClockAnchor(state.replay.currentIndex);
@@ -4590,6 +4888,9 @@
       enterLiveJobMode: enterLiveJobMode,
       pollLiveJobState: pollLiveJobState,
       stopLiveJobPolling: stopLiveJobPolling,
+      attachLiveFrameStream: attachLiveFrameStream,
+      detachLiveFrameStream: detachLiveFrameStream,
+      isLiveFrameStreamRendering: isLiveFrameStreamRendering,
       resetCalibValidationBadge: resetCalibValidationBadge,
       extractCalibrationFrame: extractCalibrationFrame,
       previewCalibration: previewCalibration,
