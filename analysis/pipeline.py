@@ -989,6 +989,9 @@ class ConflictPerceptionPipeline:
                 gx, gy = float(c.conflict_ground_xy[0]), float(c.conflict_ground_xy[1])
                 if math.isfinite(gx) and math.isfinite(gy):
                     c_xy = [round(gx, 3), round(gy, 3)]
+            # 事件状态机（3 帧确认 / 12 帧冷却）给出的 event_id 决定这条冲突是
+            # 已确认事件还是瞬时抖动，前端据此区分「已确认」「瞬时」两种语义。
+            c_event = event_ids.get((c.veh_track_id, c.ped_track_id))
             twin_conflicts.append({
                 "vehTrackId": int(c.veh_track_id),
                 "pedTrackId": int(c.ped_track_id) if c.ped_track_id is not None else None,
@@ -997,6 +1000,8 @@ class ConflictPerceptionPipeline:
                 "petSeconds": c_pet,
                 "minDistanceM": c_dmin,
                 "conflictGroundXY": c_xy,
+                "eventId": int(c_event) if c_event is not None else None,
+                "confirmed": c_event is not None,
             })
 
         self._latest_frame_snapshot = {

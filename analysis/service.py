@@ -3270,6 +3270,12 @@ def main(argv: Optional[List[str]] = None) -> int:
         help="HTTP 服务监听端口，默认 8000",
     )
     parser.add_argument(
+        "--web-root",
+        type=str,
+        default=None,
+        help="前端静态资源根目录，默认 analysis/web；可指向外置皮肤目录免重打包",
+    )
+    parser.add_argument(
         "--backend",
         type=str,
         choices=("stdlib", "fastapi"),
@@ -3290,9 +3296,18 @@ def main(argv: Optional[List[str]] = None) -> int:
     service = AnalysisService(
         runs_root=args.runs_root,
         default_calib=args.default_calib,
+        web_root=args.web_root,
     )
 
     if args.backend == "fastapi":
+        # uvicorn 的 WebSocket 实现来自可选依赖 websockets / wsproto：
+        # 两者都缺时 WS 端点会静默返回 404，前端只能回落 MJPEG（延迟翻倍）。
+        if importlib.util.find_spec("websockets") is None and importlib.util.find_spec("wsproto") is None:
+            print(
+                "[!] 未检测到 websockets/wsproto：/ws/jobs/<id>/frames 将不可用，"
+                "前端会回落 MJPEG。安装 `pip install websockets` 可启用低延迟帧通道。",
+                flush=True,
+            )
         try:
             import uvicorn
         except ImportError as exc:

@@ -204,8 +204,8 @@
 
                 <!-- Live Job State -->
                 <div id="viewport-live-panel" class="viewport-media-wrap" hidden>
-                  <img id="live-mjpeg-img" class="media-frame" alt="实时视频流标注画面">
-                  <canvas id="live-frame-canvas" class="media-frame" aria-label="实时视频帧 WebSocket 渲染画面" hidden></canvas>
+                  <!-- 实时画面与轨迹表由 React 孤岛独占渲染（WS 帧流 + /api/jobs/{id}/tracks） -->
+                  <div id="monitor-react-root" data-job-id="" data-host=""></div>
                   <div id="live-media-caption" class="media-caption mono tabular">等待首帧图像</div>
                 </div>
               </div>
@@ -272,18 +272,6 @@
               </footer>
             </article>
           </div>
-
-          <!-- 实时轨迹分析（React 孤岛：shadcn 组件 + WS 帧流 + /api/jobs/{id}/tracks） -->
-          <article class="panel island-card" id="monitor-island-card" hidden>
-            <header class="card-header">
-              <div class="card-title-group">
-                <h2 class="card-title">实时轨迹分析</h2>
-                <span class="meta-tag mono">YOLOv8 + ByteTrack</span>
-              </div>
-              <span id="monitor-island-meta" class="mono tabular muted-text">等待任务绑定</span>
-            </header>
-            <div id="monitor-react-root" data-job-id="" data-host=""></div>
-          </article>
 
           <article class="panel pipeline-card" id="pipeline-card">
             <header class="card-header">

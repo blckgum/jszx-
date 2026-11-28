@@ -2613,17 +2613,25 @@ input.form-control:not([type="range"]):user-invalid {
   }
 }
 
-/* 实时轨迹分析孤岛（React + shadcn 构建产物挂载点） */
-.island-card {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-  padding: var(--space-4) var(--space-5);
+/* 实时轨迹分析孤岛（React + shadcn 构建产物挂载点）
+   孤岛独占实时视口：视频帧与轨迹双栏都由它渲染，宿主不再有 <img>/<canvas>。 */
+#viewport-live-panel {
+  height: auto;
+  min-height: 420px;
+  align-items: stretch;
+  justify-content: flex-start;
+  padding: 0;
+}
+
+#viewport-live-panel > #live-media-caption {
+  bottom: 0;
+  left: 0;
 }
 
 #monitor-react-root {
-  min-height: 360px;
-  border-radius: var(--radius-md, 10px);
+  width: 100%;
+  min-height: 420px;
+  border-radius: var(--radius-inner);
   overflow: hidden;
   background: var(--surface-2, #11161d);
 }
@@ -2633,7 +2641,7 @@ input.form-control:not([type="range"]):user-invalid {
   display: flex;
   align-items: center;
   justify-content: center;
-  height: 360px;
+  min-height: 420px;
   color: var(--text-muted, #74808f);
   font-size: var(--font-size-sm, 13px);
 }
