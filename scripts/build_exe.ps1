@@ -1,19 +1,16 @@
-# -*- coding: utf-8 -*-
-"""
-一键构建 CampusMotion 可执行程序 (Windows / PowerShell)
-=============================================================================
-用法（在仓库根目录）::
+﻿<#
+CampusMotion Windows 一键打包脚本
+==============================================
+用法（在仓库根目录）：
 
     powershell -ExecutionPolicy Bypass -File scripts/build_exe.ps1
-
-    # 只构建"能起界面、不做推理"的瘦包（不装 torch/ultralytics，几分钟出包）
+    # 只构建能起界面、不做推理的瘦包（不装 torch/ultralytics，几分钟出包）
     powershell -ExecutionPolicy Bypass -File scripts/build_exe.ps1 -Slim
-
     # 指定解释器 / 输出目录
-    powershell -ExecutionPolicy Bypass -File scripts/build_exe.ps1 -Python "C:\\Python311\\python.exe"
+    powershell -ExecutionPolicy Bypass -File scripts/build_exe.ps1 -Python "C:\Python311\python.exe"
 
 产物: dist/CampusMotion/CampusMotion.exe（整目录拷贝即分发，勿只拷 exe）。
-"""
+#>
 
 param(
     [string]$Python = "",
@@ -72,4 +69,4 @@ if (-not (Test-Path $exePath)) { throw "未找到产物: $exePath" }
 Write-Host ""
 Write-Host "构建完成: $exePath" -ForegroundColor Green
 Write-Host "分发方式: 整个 dist\CampusMotion 目录打包成 zip；运行产物写入该目录下的 runs\\analysis" -ForegroundColor Green
-Write-Host "冒烟测试: & '$exePath' --no-open --port 8123  然后浏览 http://127.0.0.1:8123/" -ForegroundColor Green
+Write-Host "冒烟测试: & '$exePath' --web --port 8123  然后浏览 http://127.0.0.1:8123/" -ForegroundColor Green
