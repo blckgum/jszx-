@@ -2612,3 +2612,28 @@ input.form-control:not([type="range"]):user-invalid {
     grid-template-columns: 1fr;
   }
 }
+
+/* 实时轨迹分析孤岛（React + shadcn 构建产物挂载点） */
+.island-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  padding: var(--space-4) var(--space-5);
+}
+
+#monitor-react-root {
+  min-height: 360px;
+  border-radius: var(--radius-md, 10px);
+  overflow: hidden;
+  background: var(--surface-2, #11161d);
+}
+
+#monitor-react-root:empty::after {
+  content: "等待任务绑定";
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 360px;
+  color: var(--text-muted, #74808f);
+  font-size: var(--font-size-sm, 13px);
+}

@@ -62,6 +62,13 @@ if importlib.util.find_spec("fastapi") is not None:
 else:
     print("[spec] 未检测到 fastapi/uvicorn，产物将只支持 --backend stdlib（MJPEG 兜底）")
 
+# ---------------------------------------------------------------- 可选桌面壳（WebView2）
+if importlib.util.find_spec("webview") is not None:
+    hiddenimports += ["webview"] + collect_submodules("webview.platforms")
+    print("[spec] 已收集 pywebview（--window webview 可用，依赖系统 WebView2 运行时）")
+else:
+    print("[spec] 未安装 pywebview，桌面壳将回退 Edge/Chrome App 模式")
+
 # ---------------------------------------------------------------- 视觉依赖
 # torch / ultralytics 体积巨大且带二进制，用 collect_all 保证 weights、yaml 与动态导入可用。
 for package in ("torch", "torchvision", "ultralytics", "cv2", "numpy", "pandas", "yaml"):

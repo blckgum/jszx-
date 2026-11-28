@@ -322,6 +322,8 @@
     dom.viewportSimPanel = $("viewport-sim-panel");
     dom.viewportReplayPanel = $("viewport-replay-panel");
     dom.viewportLivePanel = $("viewport-live-panel");
+    dom.monitorIslandCard = $("monitor-island-card");
+    dom.monitorIslandMeta = $("monitor-island-meta");
     dom.simCameraCanvas = $("sim-camera-canvas");
     dom.simControls = $("sim-controls");
     dom.simSceneTelemetry = $("sim-scene-telemetry");
@@ -2352,9 +2354,66 @@
     return true;
   }
 
+  // 实时轨迹分析孤岛：懒加载 React + shadcn 构建产物（./next/monitor.js），
+  // 通过 window.CampusMotionMonitorIsland.bind(jobId, host) 与自定义事件双通道绑定任务。
+  var monitorIsland = { loading: false, loaded: false, api: null, pending: null };
+
+  function ensureMonitorIslandLoaded() {
+    if (monitorIsland.loaded || monitorIsland.loading) return;
+    monitorIsland.loading = true;
+    var link = document.createElement("link");
+    link.rel = "stylesheet";
+    link.href = "./next/monitor.css";
+    link.onerror = function () {
+      monitorIsland.loading = false;
+    };
+    document.head.appendChild(link);
+    var script = document.createElement("script");
+    script.type = "module";
+    script.src = "./next/monitor.js";
+    script.onload = function () {
+      monitorIsland.loading = false;
+      monitorIsland.loaded = true;
+      monitorIsland.api = window.CampusMotionMonitorIsland || null;
+      if (monitorIsland.pending) {
+        bindMonitorIsland(monitorIsland.pending.jobId, monitorIsland.pending.host);
+      }
+    };
+    script.onerror = function () {
+      monitorIsland.loading = false;
+    };
+    document.head.appendChild(script);
+  }
+
+  function bindMonitorIsland(jobId, host) {
+    if (!jobId || !dom.monitorIslandCard) return;
+    var resolvedHost = host || window.location.host;
+    monitorIsland.pending = { jobId: jobId, host: resolvedHost };
+    dom.monitorIslandCard.hidden = false;
+    if (dom.monitorIslandMeta) {
+      dom.monitorIslandMeta.textContent = "任务 " + jobId + " · " + resolvedHost;
+    }
+    ensureMonitorIslandLoaded();
+    if (monitorIsland.api && typeof monitorIsland.api.bind === "function") {
+      monitorIsland.api.bind(jobId, resolvedHost);
+      return;
+    }
+    window.dispatchEvent(new CustomEvent("cm-monitor-bind", { detail: monitorIsland.pending }));
+  }
+
+  function unbindMonitorIsland() {
+    monitorIsland.pending = null;
+    if (monitorIsland.api && typeof monitorIsland.api.unbind === "function") {
+      monitorIsland.api.unbind();
+    }
+    if (dom.monitorIslandCard) dom.monitorIslandCard.hidden = true;
+    if (dom.monitorIslandMeta) dom.monitorIslandMeta.textContent = "等待任务绑定";
+  }
+
   function stopLiveJobPolling(options) {
     state.liveJob.pollToken += 1;
     detachLiveFrameStream({ preserveFrame: Boolean(options && options.preserveFrame) });
+    unbindMonitorIsland();
     if (state.liveJob.pollTimerId !== null) {
       window.clearTimeout(state.liveJob.pollTimerId);
       state.liveJob.pollTimerId = null;
@@ -2404,6 +2463,7 @@
     }
     // 先保留 <img> 的 MJPEG 兜底，再尝试 WebSocket 帧流；WS 首帧成功后才隐藏 <img>
     attachLiveFrameStream(job.job_id);
+    bindMonitorIsland(job.job_id, window.location.host);
     dom.liveMediaCaption.textContent = "实时流 · " + job.job_id;
     dom.liveJobStatusText.textContent = "状态: " + job.status + " · 0 帧";
     dom.btnStopJob.disabled = false;

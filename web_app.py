@@ -45,6 +45,8 @@ _VALUE_FLAGS = frozenset({
     "--runs-root",
     "--default-calib",
     "--backend",
+    "--window",
+    "--window-size",
 })
 
 
@@ -105,6 +107,8 @@ def _print_help() -> None:
   --backend {stdlib,fastapi}  Web 服务后端实现，默认 stdlib
 
 --desktop 专属参数（透传至 analysis.desktop）:
+  --window {auto,webview,browser}  窗口实现，默认 auto（装有 pywebview 用 WebView2，否则回退浏览器 App 模式）
+  --window-size WxH        内嵌窗口尺寸，默认 1440x920
   --browser-only           强制使用默认浏览器标签页打开而非独立 App 窗口
   --no-open                仅启动桌面模式后端，不自动打开浏览器窗口
 """
