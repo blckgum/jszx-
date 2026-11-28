@@ -2141,5 +2141,102 @@ class TestPipelineIO(unittest.TestCase):
             self.assertEqual(bad_summary["stop_reason"], "initialization")
 
 
+class TestRealtimeNoRecordAndLatency(unittest.TestCase):
+    """实时模式默认不录渲染视频 + 分阶段延迟埋点的回归测试。"""
+
+    def _make_video(self, path: Path, frames: int = 3, size=(64, 64), fps: float = 25.0) -> None:
+        import cv2
+        import numpy as np
+
+        writer = cv2.VideoWriter(str(path), cv2.VideoWriter_fourcc(*"mp4v"), fps, size)
+        self.assertTrue(writer.isOpened())
+        for _ in range(frames):
+            writer.write(np.zeros((size[1], size[0], 3), np.uint8))
+        writer.release()
+
+    def _empty_session(self):
+        from unittest import mock
+
+        session = mock.Mock()
+        session.retained_ids.return_value = set()
+        frame_rec = mock.Mock()
+        frame_rec.tracks = []
+        session.process.return_value = frame_rec
+        return session
+
+    def test_record_video_false_writes_no_mp4_and_nulls_annotated_output(self):
+        from unittest import mock
+
+        from analysis.calibration import RoadCalibrator
+        from analysis.pipeline import ConflictPerceptionPipeline
+
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            vpath = root / "v.mp4"
+            self._make_video(vpath)
+            calib = RoadCalibrator(
+                [(10.0, 10.0), (60.0, 10.0), (60.0, 60.0), (10.0, 60.0)], 4.0, 4.0
+            )
+            pipe = ConflictPerceptionPipeline(calibrator=calib)
+            with mock.patch("analysis.pipeline.TrackingSession", return_value=self._empty_session()), \
+                 mock.patch("analysis.pipeline.cv2.VideoWriter") as m_writer:
+                summary = pipe.process_video(vpath, root / "out", record_video=False)
+            m_writer.assert_not_called()
+            out_dir = root / "out"
+            self.assertFalse((out_dir / "annotated_conflict.mp4").exists())
+            self.assertIsNone(summary["annotated_output"])
+            self.assertIs(summary["video_recorded"], False)
+            self.assertEqual(summary["frames_processed"], 3)
+            # 延迟埋点必须覆盖全部五段且样本数与帧数一致。
+            self.assertEqual(
+                set(summary["latency_ms"]), {"read", "infer", "analyze", "publish", "total"}
+            )
+            self.assertEqual(summary["latency_ms"]["total"]["samples"], 3)
+
+    def test_record_video_default_keeps_mp4_for_file_sources(self):
+        from unittest import mock
+
+        from analysis.calibration import RoadCalibrator
+        from analysis.pipeline import ConflictPerceptionPipeline
+
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            vpath = root / "v.mp4"
+            self._make_video(vpath)
+            calib = RoadCalibrator(
+                [(10.0, 10.0), (60.0, 10.0), (60.0, 60.0), (10.0, 60.0)], 4.0, 4.0
+            )
+            pipe = ConflictPerceptionPipeline(calibrator=calib)
+            with mock.patch("analysis.pipeline.TrackingSession", return_value=self._empty_session()):
+                summary = pipe.process_video(vpath, root / "out")
+            self.assertIs(summary["video_recorded"], True)
+            self.assertEqual(summary["annotated_output"], str((root / "out" / "annotated_conflict.mp4").resolve()))
+            self.assertTrue((root / "out" / "annotated_conflict.mp4").is_file())
+
+    def test_latency_summary_percentiles_and_empty_samples(self):
+        from analysis.pipeline import latency_summary
+
+        stats = latency_summary({"total": [1.0, 2.0, 3.0, 4.0], "read": []})
+        self.assertEqual(stats["total"]["samples"], 4)
+        self.assertAlmostEqual(stats["total"]["p50_ms"], 2.5, places=2)
+        self.assertGreater(stats["total"]["p95_ms"], stats["total"]["p50_ms"])
+        self.assertEqual(stats["read"]["p50_ms"], 0.0)
+        self.assertEqual(stats["read"]["samples"], 0)
+
+    def test_capture_buffer_shrunk_for_live_sources(self):
+        from unittest import mock
+
+        from analysis import pipeline as pipeline_mod
+
+        cap = mock.Mock()
+        pipeline_mod._shrink_capture_buffer(cap)
+        args, _ = cap.set.call_args
+        self.assertEqual(args, (pipeline_mod.cv2.CAP_PROP_BUFFERSIZE, 1))
+        # 后端不支持该属性时抛错不得向上传播
+        cap.set.side_effect = RuntimeError("unsupported")
+        pipeline_mod._shrink_capture_buffer(cap)
+        pipeline_mod._shrink_capture_buffer(None)
+
+
 if __name__ == "__main__":
     unittest.main()
