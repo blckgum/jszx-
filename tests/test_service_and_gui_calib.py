@@ -529,6 +529,7 @@ class TestAnalysisServiceAndBackend(unittest.TestCase):
             self.assertIn(("GET", "/"), paths)
             self.assertIn(("GET", "/index.html"), paths)
             self.assertIn(("GET", "/assets/{subpath:path}"), paths)
+            self.assertIn(("GET", "/next/{subpath:path}"), paths)
             self.assertIn(("GET", "/api/health"), paths)
             self.assertIn(("GET", "/api/presets"), paths)
             self.assertIn(("GET", "/api/runs/{run_id}/conflicts"), paths)
@@ -560,6 +561,12 @@ class TestAnalysisServiceAndBackend(unittest.TestCase):
 
             js_resp = route_map[("GET", "/assets/{subpath:path}")]("app.js")
             self.assertEqual(js_resp["media_type"], "application/javascript; charset=utf-8")
+
+            (web_dir / "next").mkdir()
+            (web_dir / "next" / "monitor.js").write_text("export const a = 1;", encoding="utf-8")
+            island_resp = route_map[("GET", "/next/{subpath:path}")]("monitor.js")
+            self.assertEqual(island_resp["media_type"], "application/javascript; charset=utf-8")
+            self.assertEqual(island_resp["content"], b"export const a = 1;")
 
             pre_resp = route_map[("GET", "/api/presets")]()
             self.assertIn("default_calib", json.loads(pre_resp["content"]))

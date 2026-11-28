@@ -192,6 +192,42 @@ class TestImportPurityAndFavicon(unittest.TestCase):
                 server.server_close()
 
 
+class TestStdlibIslandAssetRoute(unittest.TestCase):
+    """`/next/` 是前端构建产物（React 孤岛）的托管前缀，标准库后端必须能取到。"""
+
+    def test_next_assets_served_and_traversal_blocked(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            web_dir = root / "web"
+            (web_dir / "next").mkdir(parents=True)
+            (web_dir / "index.html").write_text("<html>ok</html>", encoding="utf-8")
+            (web_dir / "next" / "monitor.js").write_text("export const x = 1;", encoding="utf-8")
+            (web_dir / "next" / "monitor.css").write_text(".a{color:red}", encoding="utf-8")
+
+            svc = AnalysisService(root / "runs", web_root=web_dir)
+            server = create_http_server(svc, host="127.0.0.1", port=0)
+            port = server.server_address[1]
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                with urlopen(f"http://127.0.0.1:{port}/next/monitor.js", timeout=5.0) as resp:
+                    self.assertEqual(resp.status, 200)
+                    self.assertEqual(resp.headers.get("Content-Type"), "application/javascript; charset=utf-8")
+                    self.assertEqual(resp.read(), b"export const x = 1;")
+
+                with urlopen(f"http://127.0.0.1:{port}/next/monitor.css", timeout=5.0) as resp:
+                    self.assertEqual(resp.status, 200)
+                    self.assertEqual(resp.headers.get("Content-Type"), "text/css; charset=utf-8")
+
+                for bad in ("/next/%2e%2e/index.html", "/next/..%2findex.html", "/next/missing.js"):
+                    with self.assertRaises(HTTPError) as ctx:
+                        urlopen(f"http://127.0.0.1:{port}{bad}", timeout=5.0)
+                    self.assertIn(ctx.exception.code, (400, 404))
+            finally:
+                server.shutdown()
+                server.server_close()
+
+
 class TestDesktopSystemDialogExportChartsAndStudioApis(unittest.TestCase):
     def test_system_info_and_shutdown_authorization(self):
         with tempfile.TemporaryDirectory() as tmp:

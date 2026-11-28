@@ -2454,6 +2454,18 @@ def create_http_server(
                     )
                     return
 
+                if raw_path.startswith("/next/"):
+                    # 前端构建产物（React 孤岛）与手写前端同源托管，路径校验规则一致。
+                    subpath = _decode_and_validate_asset_subpath(raw_path[len("/next/"):])
+                    asset_path, media_type = service.resolve_web_asset(f"next/{subpath}")
+                    self._send_bytes(
+                        HTTPStatus.OK,
+                        asset_path.read_bytes(),
+                        media_type,
+                        extra_headers=_WEB_ASSET_HEADERS,
+                    )
+                    return
+
                 if raw_path == "/api/health":
                     jobs = service.list_jobs()
                     active = sum(1 for item in jobs if item["status"] in ("queued", "running"))
@@ -2818,6 +2830,19 @@ def create_fastapi_app(service: Optional[AnalysisService] = None):
         try:
             clean_sub = _decode_and_validate_asset_subpath(subpath)
             asset_path, media_type = svc.resolve_web_asset(f"assets/{clean_sub}")
+            return Response(
+                content=asset_path.read_bytes(),
+                media_type=media_type,
+                headers=dict(_WEB_ASSET_HEADERS),
+            )
+        except Exception as exc:
+            _raise_http(exc)
+
+    @app.get("/next/{subpath:path}")
+    def web_next_asset(subpath: str):
+        try:
+            clean_sub = _decode_and_validate_asset_subpath(subpath)
+            asset_path, media_type = svc.resolve_web_asset(f"next/{clean_sub}")
             return Response(
                 content=asset_path.read_bytes(),
                 media_type=media_type,
