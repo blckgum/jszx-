@@ -2244,6 +2244,31 @@ runChecks().catch((err) => {
         )
         self.assertIn("APP_JS_CONTRACTS_OK", proc.stdout)
 
+    def test_root_web_app_entrypoint_forwarding_and_metadata(self):
+        import web_app
+
+        self.assertEqual(web_app.FRONTEND_DIR.resolve(), DEFAULT_WEB_ROOT.resolve())
+        self.assertTrue(web_app.FRONTEND_ENTRY.is_file())
+
+        with mock.patch("analysis.service.main", return_value=0) as m_svc:
+            rc_svc = web_app.main(["--host", "127.0.0.1", "--port", "8088"])
+        self.assertEqual(rc_svc, 0)
+        m_svc.assert_called_once_with(["--host", "127.0.0.1", "--port", "8088"])
+
+        with mock.patch("analysis.desktop.main", return_value=0) as m_desk:
+            rc_desk = web_app.main(["--desktop", "--no-open", "--port", "8010"])
+        self.assertEqual(rc_desk, 0)
+        m_desk.assert_called_once_with(["--no-open", "--port", "8010"])
+
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            rc_help = web_app.main(["--help"])
+        self.assertEqual(rc_help, 0)
+        help_out = buf.getvalue()
+        self.assertIn("analysis/web/index.html", help_out)
+        self.assertIn("--desktop", help_out)
+        self.assertIn("http://127.0.0.1:8000/", help_out)
+
 
 if __name__ == "__main__":
     unittest.main()
