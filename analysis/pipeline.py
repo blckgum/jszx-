@@ -148,6 +148,45 @@ def _safe_dropped_frames(cap_obj) -> int:
     return raw if type(raw) is int and raw > 0 else 0
 
 
+def _shrink_capture_buffer(cap_obj) -> None:
+    """把采集缓冲区压到 1 帧，让 read() 直接返回最新帧而不是排队的历史帧。
+
+    OpenCV 的 CAP_PROP_BUFFERSIZE 在 FFmpeg/GStreamer 后端上并非全部支持，
+    set() 返回 False 属于正常情况，因此这里只做尽力而为，永不抛出。
+    """
+    try:
+        cap_obj.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+    except BaseException:
+        pass
+
+
+def _percentile(values: List[float], q: float) -> float:
+    """线性插值分位数，q 取 0~1；空样本返回 0.0。"""
+    if not values:
+        return 0.0
+    ordered = sorted(values)
+    if len(ordered) == 1:
+        return ordered[0]
+    pos = max(0.0, min(1.0, q)) * (len(ordered) - 1)
+    lower = math.floor(pos)
+    upper = min(len(ordered) - 1, lower + 1)
+    weight = pos - lower
+    return ordered[lower] * (1.0 - weight) + ordered[upper] * weight
+
+
+def latency_summary(samples: Dict[str, List[float]]) -> Dict[str, Dict[str, float]]:
+    """把分阶段毫秒样本压缩成 p50/p95 与均值，供日志、summary.json 与监控端点复用。"""
+    out: Dict[str, Dict[str, float]] = {}
+    for stage, values in samples.items():
+        out[stage] = {
+            "p50_ms": round(_percentile(values, 0.50), 2),
+            "p95_ms": round(_percentile(values, 0.95), 2),
+            "mean_ms": round(sum(values) / len(values), 2) if values else 0.0,
+            "samples": len(values),
+        }
+    return out
+
+
 class ConflictPerceptionPipeline:
     """冲突感知与预警全流程管道执行器"""
 
@@ -188,6 +227,7 @@ class ConflictPerceptionPipeline:
         live_drop_stale_frames: bool = False,
         live_reconnect_attempts: int = 3,
         live_reconnect_delay_s: float = 1.0,
+        record_video: Optional[bool] = None,
     ):
         if type(speed_limit_kmh) not in (int, float) or not math.isfinite(speed_limit_kmh) or speed_limit_kmh <= 0:
             raise ValueError("speed_limit_kmh 必须为有限正数")
@@ -272,6 +312,10 @@ class ConflictPerceptionPipeline:
             raise ValueError("compensate_anchor_bias 必须是布尔值")
         if type(live_drop_stale_frames) is not bool:
             raise ValueError("live_drop_stale_frames 必须是布尔值")
+        # None 表示“按输入源自动决定”：历史录像默认录制渲染视频，实时流默认不录制，
+        # 避免实时运行把 1080p 视频无条件写盘而拖垮产线。
+        if record_video is not None and type(record_video) is not bool:
+            raise ValueError("record_video 必须是布尔值或 None")
         if type(live_reconnect_attempts) is not int or live_reconnect_attempts < 0:
             raise ValueError("live_reconnect_attempts 必须是 >= 0 的整数")
         if (
@@ -308,6 +352,9 @@ class ConflictPerceptionPipeline:
         self.live_drop_stale_frames = live_drop_stale_frames
         self.live_reconnect_attempts = live_reconnect_attempts
         self.live_reconnect_delay_s = float(live_reconnect_delay_s)
+        self.record_video = record_video
+        # 最近一次运行的分阶段延迟样本，供 --show-window 之外的监控端点读取。
+        self._latency_samples: Dict[str, List[float]] = {}
         self.window_size = window_size
         self.ema_alpha = ema_alpha
         self.ttc_critical_s = ttc_critical_s
@@ -399,6 +446,7 @@ class ConflictPerceptionPipeline:
             "live_drop_stale_frames": self.live_drop_stale_frames,
             "live_reconnect_attempts": self.live_reconnect_attempts,
             "live_reconnect_delay_s": self.live_reconnect_delay_s,
+            "record_video": self.record_video,
             "ema_alpha": self.ema_alpha,
             "window_size_frames": self.speed_estimator.window_size,
             "window_seconds": self.window_seconds,
@@ -745,14 +793,19 @@ class ConflictPerceptionPipeline:
         event_ids = self.event_tracker.update(conflicts, frame_idx, timestamp_s)
         drain_events_cb()
 
-        # 若注册了双端告警回调且当前帧存在有效预警，按驾驶员端与路旁行人端结构化分发。
-        if alert_callback is not None and any(
-            c.risk_level > RiskLevel.LEVEL_0_SAFE for c in conflicts
-        ):
+        # 只有通过去抖状态机确认（事件 id 已分配）的冲突才播报双端预警：
+        # 瞬时单帧抖动不再直接触发驾驶员/行人播报，口径与 events.jsonl 保持一致。
+        confirmed_conflicts = [
+            c
+            for c in conflicts
+            if event_ids.get((getattr(c, "veh_track_id", None), getattr(c, "ped_track_id", None)))
+            is not None
+        ]
+        if alert_callback is not None and confirmed_conflicts:
             from .service import format_dual_end_alerts
 
             alert_payload = format_dual_end_alerts(
-                conflicts, event_ids=event_ids, timestamp_s=timestamp_s
+                confirmed_conflicts, event_ids=event_ids, timestamp_s=timestamp_s
             )
             if alert_payload["alert_count"] > 0:
                 alert_payload["frame_index"] = frame_idx
@@ -977,6 +1030,7 @@ class ConflictPerceptionPipeline:
             )
             new_cap = cv2.VideoCapture(capture_arg)
             cap_holder[0] = new_cap
+            _shrink_capture_buffer(new_cap)
             if not new_cap.isOpened():
                 try:
                     new_cap.release()
@@ -1001,6 +1055,10 @@ class ConflictPerceptionPipeline:
             return True, frame_re
         return False, None
 
+    def latest_latency_ms(self) -> Dict[str, Dict[str, float]]:
+        """返回最近一次运行的分阶段延迟 p50/p95（毫秒）；尚未运行过时为空字典。"""
+        return latency_summary(self._latency_samples or {})
+
     def process_video(
         self,
         video_path: str | int | Path,
@@ -1010,8 +1068,12 @@ class ConflictPerceptionPipeline:
         frame_callback: Optional[Callable[[int, float, Optional[np.ndarray]], object]] = None,
         alert_callback: Optional[Callable[[dict], object]] = None,
         stop_event: Optional[threading.Event] = None,
+        record_video: Optional[bool] = None,
     ) -> dict:
-        """端到端处理本地视频、USB 摄像头或 RTSP/HTTP 实时流，输出渲染视频与告警日志"""
+        """端到端处理本地视频、USB 摄像头或 RTSP/HTTP 实时流，输出渲染视频与告警日志
+
+        ``record_video`` 为 ``None`` 时按输入源自动判定：本地视频录像，实时流不录像。
+        """
         if max_frames is not None and (type(max_frames) is not int or max_frames < 0):
             raise ValueError("max_frames 必须是 >= 0 的整数")
         if frame_callback is not None and not callable(frame_callback):
@@ -1024,6 +1086,12 @@ class ConflictPerceptionPipeline:
 
         self._latest_frame_snapshot = None
         capture_arg, src_label, is_live_stream = parse_video_source(video_path)
+        # 显式参数 > 实例默认 > 按源类型自动；实时流默认只做在线研判，不落盘渲染视频。
+        resolved_record = record_video if record_video is not None else self.record_video
+        if resolved_record is None:
+            resolved_record = not is_live_stream
+        if type(resolved_record) is not bool:
+            raise ValueError("record_video 必须是布尔值或 None")
         out_dir = Path(output_dir).expanduser().resolve()
         out_dir.mkdir(parents=True, exist_ok=True)
         init_started_at = time.perf_counter()
@@ -1045,7 +1113,7 @@ class ConflictPerceptionPipeline:
                     "source_video": src_label,
                     "frames_processed": 0,
                     "elapsed_seconds": round(max(0.0, time.perf_counter() - init_started_at), 2),
-                    "annotated_output": str(out_video_path),
+                    "annotated_output": str(out_video_path) if resolved_record else None,
                     "conflicts_jsonl": str(jsonl_path),
                     "events_jsonl": str(events_path),
                     "speeds_csv": str(csv_path),
@@ -1064,6 +1132,9 @@ class ConflictPerceptionPipeline:
             cap.release()
             _write_initialization_failure(exc)
             raise exc
+        if is_live_stream:
+            # 实时流必须先压缓冲，否则解码器会持续缓存历史帧，画面越跑越滞后。
+            _shrink_capture_buffer(cap)
 
         # ExitStack 统一登记资源生命周期：通过可变句柄容器跟踪重连后的最新采集对象，
         # 确保初始化阶段与主循环异常都能正确释放当前存活的 cap。
@@ -1127,12 +1198,18 @@ class ConflictPerceptionPipeline:
             )
 
             fourcc = cv2.VideoWriter_fourcc(*"mp4v")
-            writer = cv2.VideoWriter(str(out_video_path), fourcc, fps, (width, height))
-            resources.callback(writer.release)
-            if not writer.isOpened():
-                raise RuntimeError(f"无法创建渲染输出视频，请检查编码器与路径: {out_video_path}")
-            # 稠密视频运行不得继承同目录遗留的稀疏帧映射。
-            (out_dir / "video_frame_map.json").unlink(missing_ok=True)
+            if resolved_record:
+                writer = cv2.VideoWriter(str(out_video_path), fourcc, fps, (width, height))
+                resources.callback(writer.release)
+                if not writer.isOpened():
+                    raise RuntimeError(f"无法创建渲染输出视频，请检查编码器与路径: {out_video_path}")
+                # 稠密视频运行不得继承同目录遗留的稀疏帧映射。
+                (out_dir / "video_frame_map.json").unlink(missing_ok=True)
+            else:
+                # 实时模式只做在线研判：不创建编码器，逐帧渲染结果仅交给回调/预览窗口，
+                # 避免 1080p mp4 写盘把实时管线拖到 10 FPS 以下。
+                writer = None
+                print("[*] 实时模式未启用渲染视频录制（--record-video 可显式开启）")
 
             jsonl_file = resources.enter_context(open(jsonl_path, "w", encoding="utf-8"))
             events_file = resources.enter_context(open(events_path, "w", encoding="utf-8"))
@@ -1175,6 +1252,11 @@ class ConflictPerceptionPipeline:
         live_reconnect_count = 0
         live_dropped_frames = 0
         t_start = time.perf_counter()
+        # 分阶段延迟采样：把“卡在哪一段”变成可观测数字，而不再只能看整体 FPS。
+        latency_samples: Dict[str, List[float]] = {
+            key: [] for key in ("read", "infer", "analyze", "publish", "total")
+        }
+        self._latency_samples = latency_samples
         src_display = src_label if is_live_stream else Path(src_label).name
 
         print("=" * 60)
@@ -1207,6 +1289,7 @@ class ConflictPerceptionPipeline:
 
                 from .service import LatestFrameCapture
 
+                t_read_start = time.perf_counter()
                 if isinstance(cap, LatestFrameCapture):
                     ok, frame, raw_pts_ms = cap.read_with_pts()
                 else:
@@ -1244,8 +1327,10 @@ class ConflictPerceptionPipeline:
                     else float("nan")
                 )
                 timestamp_s, time_kind = video_clock.timestamp(frame_idx, pts_ms)
+                t_read_end = time.perf_counter()
 
                 frame_record = session.process(frame, timestamp_s, time_kind)
+                t_infer_end = time.perf_counter()
                 frame_max_speed, render_frame = self._process_single_frame(
                     frame_record.tracks,
                     resolve_live_ids=_resolve_live_ids,
@@ -1258,15 +1343,29 @@ class ConflictPerceptionPipeline:
                     writer=writer,
                     alert_callback=alert_callback,
                 )
+                t_analyze_end = time.perf_counter()
                 if frame_max_speed > max_observed_speed_kmh:
                     max_observed_speed_kmh = frame_max_speed
 
                 if frame_callback is not None:
                     keep_going = frame_callback(frame_idx, timestamp_s, render_frame)
+                    t_publish_end = time.perf_counter()
                     if keep_going is False:
                         frame_idx += 1
                         loop_state = "stopped"
                         break
+                else:
+                    t_publish_end = time.perf_counter()
+
+                # 采样五个阶段耗时，用于定位到底是采集、推理、几何分析还是发布环节拖慢实时性。
+                for _stage, _span in (
+                    ("read", t_read_end - t_read_start),
+                    ("infer", t_infer_end - t_read_end),
+                    ("analyze", t_analyze_end - t_infer_end),
+                    ("publish", t_publish_end - t_analyze_end),
+                    ("total", t_publish_end - t_read_start),
+                ):
+                    latency_samples[_stage].append(_span * 1000.0)
 
                 frame_idx += 1
 
@@ -1279,7 +1378,25 @@ class ConflictPerceptionPipeline:
                 if frame_idx % 30 == 0:
                     elapsed_now = time.perf_counter() - t_start
                     fps_proc = frame_idx / elapsed_now if elapsed_now > 0 else 0.0
-                    print(f"[*] 已处理 {frame_idx} 帧 | 处理速率: {fps_proc:.1f} FPS | 最高时速: {max_observed_speed_kmh:.1f} km/h")
+                    # 只保留最近 300 帧窗口，长时间实时运行也不会无限吃内存。
+                    for _values in latency_samples.values():
+                        if len(_values) > 300:
+                            del _values[:-300]
+                    # 告警/速度明细按批刷盘：既保证崩溃时最多丢 30 帧，又不让每帧 write 变成系统调用瓶颈。
+                    try:
+                        jsonl_file.flush()
+                        csv_file.flush()
+                    except Exception:
+                        pass
+                    stats = latency_summary(latency_samples)
+                    print(
+                        f"[*] 已处理 {frame_idx} 帧 | 处理速率: {fps_proc:.1f} FPS | "
+                        f"最高时速: {max_observed_speed_kmh:.1f} km/h | "
+                        f"延迟(read/infer/analyze/publish/total p50): "
+                        f"{stats['read']['p50_ms']:.1f}/{stats['infer']['p50_ms']:.1f}/"
+                        f"{stats['analyze']['p50_ms']:.1f}/{stats['publish']['p50_ms']:.1f}/"
+                        f"{stats['total']['p50_ms']:.1f} ms"
+                    )
 
         except KeyboardInterrupt:
             main_loop_failed = True
@@ -1317,7 +1434,7 @@ class ConflictPerceptionPipeline:
                         "stop_reason": loop_state,
                         "error": loop_error,
                         "source_video": src_label,
-                        "annotated_output": str(out_video_path),
+                        "annotated_output": str(out_video_path) if resolved_record else None,
                         "conflicts_jsonl": str(jsonl_path),
                         "events_jsonl": str(events_path.resolve()),
                         "speeds_csv": str(csv_path),
@@ -1347,7 +1464,7 @@ class ConflictPerceptionPipeline:
             "status": "ok",
             "stop_reason": loop_state,
             "source_video": src_label,
-            "annotated_output": str(out_video_path),
+            "annotated_output": str(out_video_path) if resolved_record else None,
             "conflicts_jsonl": str(jsonl_path),
             "events_jsonl": str(events_path),
             "speeds_csv": str(csv_path),
@@ -1369,13 +1486,18 @@ class ConflictPerceptionPipeline:
             ),
             "live_reconnect_count": live_reconnect_count,
             "live_dropped_frames": live_dropped_frames,
+            "video_recorded": resolved_record,
+            "latency_ms": latency_summary(latency_samples),
         }
 
         self._write_summary_file(out_dir, summary)
 
         print("=" * 60)
         print("[OK] 冲突感知与测速研判处理完毕！")
-        print(f"    渲染视频已保存: {out_video_path}")
+        if resolved_record:
+            print(f"    渲染视频已保存: {out_video_path}")
+        else:
+            print("    实时模式：仅在线研判，未写出渲染视频")
         print(f"    告警明细已落盘: {jsonl_path} | {events_path} | {csv_path}")
         print(f"    最高车速: {max_observed_speed_kmh:.1f} km/h | 紧急冲突事件数: {counts['critical']}")
         print("=" * 60)

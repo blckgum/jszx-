@@ -243,8 +243,15 @@ def main(argv: list[str] | None = None):
     )
     parser.add_argument(
         "--live-drop-stale-frames",
-        action="store_true",
-        help="实时流模式下使用后台线程持续抓帧并丢弃积压旧帧，保持低延迟",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="实时流模式下使用后台线程持续抓帧并丢弃积压旧帧，保持低延迟（默认开启，--no-live-drop-stale-frames 关闭）",
+    )
+    parser.add_argument(
+        "--record-video",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="是否写出渲染视频：默认本地视频录制、实时流不录制（--record-video / --no-record-video 可强制）",
     )
     parser.add_argument(
         "--live-reconnect-attempts",
@@ -444,6 +451,7 @@ def main(argv: list[str] | None = None):
         live_drop_stale_frames=args.live_drop_stale_frames,
         live_reconnect_attempts=args.live_reconnect_attempts,
         live_reconnect_delay_s=args.live_reconnect_delay,
+        record_video=args.record_video,
     )
 
     if source_is_dir:

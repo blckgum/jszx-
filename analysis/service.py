@@ -576,6 +576,8 @@ class _ServiceJob:
     stop_event: threading.Event = field(default_factory=threading.Event)
     cond: threading.Condition = field(default_factory=threading.Condition)
     thread: Optional[threading.Thread] = None
+    # 内部引用，不参与 _job_to_dict 序列化；用于把分阶段延迟暴露给 /api/metrics。
+    pipeline: Any = None
 
 
 class AnalysisService:
@@ -1382,6 +1384,7 @@ class AnalysisService:
         live_drop_stale_frames: bool = False,
         live_reconnect_attempts: int = 3,
         live_reconnect_delay_s: float = 1.0,
+        record_video: Optional[bool] = None,
         weights: str = str(DEFAULT_WEIGHTS),
         tracker_config: str = str(DEFAULT_TRACKER),
         object_policy_config: str | Path = DEFAULT_OBJECT_POLICY_CONFIG,
@@ -1435,6 +1438,7 @@ class AnalysisService:
             live_drop_stale_frames=live_drop_stale_frames,
             live_reconnect_attempts=live_reconnect_attempts,
             live_reconnect_delay_s=live_reconnect_delay_s,
+            record_video=record_video,
         )
 
         out_dir_key = os.path.normcase(str(out_dir))
@@ -1448,6 +1452,7 @@ class AnalysisService:
             enable_stitching=bool(enable_stitching),
             include_cyclist_vru=bool(include_cyclist_vru),
         )
+        job.pipeline = pipeline
         with self._lock:
             for owner_id, active_path in self._active_output_dirs.values():
                 if (
@@ -1507,6 +1512,7 @@ class AnalysisService:
                     frame_callback=_on_frame,
                     alert_callback=_on_alert,
                     stop_event=job.stop_event,
+                    record_video=record_video,
                 )
                 with job.cond:
                     job.summary = summary
@@ -1536,6 +1542,36 @@ class AnalysisService:
                     del self._active_output_dirs[out_dir_key]
             raise
         return self._job_to_dict(job)
+
+    def get_metrics(self) -> dict:
+        """返回运行中作业的实时指标：处理帧数与分阶段延迟 p50/p95（毫秒）。
+
+        只暴露只读数字，不携带画面字节与告警内容，供监控端按需轮询。
+        """
+        with self._lock:
+            jobs = list(self._jobs.values())
+        items: List[dict] = []
+        for job in jobs:
+            latency: dict = {}
+            pipeline = getattr(job, "pipeline", None)
+            if pipeline is not None:
+                try:
+                    latency = pipeline.latest_latency_ms()
+                except Exception:
+                    latency = {}
+            with job.cond:
+                items.append({
+                    "job_id": job.job_id,
+                    "status": job.status,
+                    "frames_processed": job.frames_processed,
+                    "latest_timestamp_s": job.latest_timestamp_s,
+                    "latency_ms": latency,
+                })
+        return {
+            "jobs": items,
+            "count": len(items),
+            "running": sum(1 for item in items if item["status"] == "running"),
+        }
 
     def get_job_status(self, job_id: str) -> dict:
         """获取指定实时/后台作业的当前状态快照。"""
@@ -2456,6 +2492,10 @@ def create_http_server(
                 if raw_path == "/api/jobs":
                     jobs = service.list_jobs()
                     self._send_json(HTTPStatus.OK, {"jobs": jobs, "count": len(jobs)})
+                    return
+
+                if raw_path == "/api/metrics":
+                    self._send_json(HTTPStatus.OK, service.get_metrics())
                     return
 
                 if len(segments) == 3 and segments[0] == "api" and segments[1] == "jobs":
