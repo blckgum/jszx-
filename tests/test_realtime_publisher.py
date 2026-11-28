@@ -236,6 +236,21 @@ class _StubWebSocket:
 
 
 class TestFramesWebSocketRoute(unittest.TestCase):
+    """fastapi 是可选依赖：本类导入后必须把新模块从 sys.modules 清掉，
+    否则会污染同进程内"fastapi 懒加载"的断言（该断言要求默认入口不导入 fastapi）。"""
+
+    def setUp(self):
+        import sys
+
+        self._modules_before = set(sys.modules)
+
+    def tearDown(self):
+        import sys
+
+        for name in list(sys.modules):
+            if name not in self._modules_before:
+                del sys.modules[name]
+
     def test_route_registered_on_fastapi_backend(self):
         try:
             import fastapi  # noqa: F401
