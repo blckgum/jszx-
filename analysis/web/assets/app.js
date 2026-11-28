@@ -472,6 +472,8 @@
     dom.jobCalib = $("job-calib");
     dom.btnJobBrowseCalib = $("btn-job-browse-calib");
     dom.jobWeights = $("job-weights");
+    dom.btnJobWeightsSave = $("btn-job-weights-save");
+    dom.jobWeightsHint = $("job-weights-hint");
     dom.jobSpeedLimit = $("job-speed-limit");
     dom.jobSpeedModel = $("job-speed-model");
     dom.jobConflictModel = $("job-conflict-model");
@@ -2751,6 +2753,32 @@
       if (prev) {
         dom.jobWeights.value = prev;
       }
+
+      // 服务端解析出的默认权重（用户保存 > 自动发现 > 仓库默认）：用户手动选过则不覆盖。
+      var resolvedWeights = "";
+      if (sys.settings && typeof sys.settings.resolved_weights === "string") {
+        resolvedWeights = sys.settings.resolved_weights;
+      }
+      if (!dom.jobWeights.value && resolvedWeights) {
+        var hasOption = Array.prototype.some.call(dom.jobWeights.options, function (opt) {
+          return opt.value === resolvedWeights;
+        });
+        if (!hasOption) {
+          var extra = document.createElement("option");
+          extra.value = resolvedWeights;
+          extra.textContent = resolvedWeights;
+          dom.jobWeights.appendChild(extra);
+        }
+        dom.jobWeights.value = resolvedWeights;
+      }
+
+      if (dom.jobWeightsHint) {
+        var ready = !!(sys.settings && sys.settings.weights_ready);
+        dom.jobWeightsHint.textContent = ready
+          ? ""
+          : "未找到可用的检测权重 .pt：请把权重放入 weights/ 目录，选中后点\"设为默认\"。";
+        dom.jobWeightsHint.hidden = ready;
+      }
     }
   }
 
@@ -4474,6 +4502,32 @@
         browseNativeFile("calib", function (path) {
           selectOrAppendCalibOption(path);
         });
+      });
+    }
+
+    if (dom.btnJobWeightsSave) {
+      dom.btnJobWeightsSave.addEventListener("click", function () {
+        var chosen = dom.jobWeights ? dom.jobWeights.value : "";
+        if (!chosen) {
+          showToast("请先在下拉框中选择一个 .pt 权重文件");
+          return;
+        }
+        dom.btnJobWeightsSave.disabled = true;
+        fetchJson("/api/settings", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ weights_path: chosen }),
+        })
+          .then(function (data) {
+            showToast("已设为默认权重：" + (data.resolved_weights || chosen));
+            return loadSystemInfo();
+          })
+          .catch(function (err) {
+            showToast("保存默认权重失败：" + (err && err.message ? err.message : err));
+          })
+          .then(function () {
+            dom.btnJobWeightsSave.disabled = false;
+          });
       });
     }
 

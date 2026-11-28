@@ -2270,5 +2270,54 @@ runChecks().catch((err) => {
         self.assertIn("http://127.0.0.1:8000/", help_out)
 
 
+class TestSettingsApi(unittest.TestCase):
+    """GET/POST /api/settings 的读写往返（标准库后端）。"""
+
+    def test_settings_endpoint_roundtrip(self):
+        from analysis.settings import SettingsStore
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            weights = root / "yolov8n.pt"
+            weights.write_bytes(b"fake-weights")
+            svc = AnalysisService(
+                root / "runs", settings_store=SettingsStore(root / "config.json")
+            )
+            server = create_http_server(svc, host="127.0.0.1", port=0)
+            port = server.server_address[1]
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                base = f"http://127.0.0.1:{port}"
+                status, body = _http_json(f"{base}/api/settings")
+                self.assertEqual(status, 200)
+                for key in ("config_path", "weights_path", "resolved_weights", "weights_ready", "weights"):
+                    self.assertIn(key, body)
+                self.assertIsNone(body["weights_path"])
+
+                status, body = _http_json(
+                    f"{base}/api/settings", method="POST", payload={"weights_path": str(weights)}
+                )
+                self.assertEqual(status, 200)
+                self.assertEqual(body["weights_path"], str(weights.resolve()))
+                self.assertTrue(body["weights_ready"])
+
+                status, body = _http_json(f"{base}/api/settings")
+                self.assertEqual(body["resolved_weights"], str(weights.resolve()))
+
+                status, body = _http_json(
+                    f"{base}/api/settings", method="POST", payload={"weights_path": str(root / "no.pt")}
+                )
+                self.assertEqual(status, 400)
+
+                status, body = _http_json(
+                    f"{base}/api/settings", method="POST", payload={"nope": 1}
+                )
+                self.assertEqual(status, 400)
+            finally:
+                server.shutdown()
+                server.server_close()
+
+
 if __name__ == "__main__":
     unittest.main()

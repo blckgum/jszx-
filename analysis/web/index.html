@@ -887,9 +887,13 @@
 
         <div class="form-field">
           <label class="field-label" for="job-weights">检测权重模型 (可选)</label>
-          <select id="job-weights" name="weights" class="form-control">
-            <option value="">默认权重 (自动选择)</option>
-          </select>
+          <div class="input-browse-row">
+            <select id="job-weights" name="weights" class="form-control">
+              <option value="">默认权重 (自动选择)</option>
+            </select>
+            <button type="button" id="btn-job-weights-save" class="btn btn-secondary" title="把当前权重记为默认，下次启动自动使用">设为默认</button>
+          </div>
+          <p class="field-hint" id="job-weights-hint" hidden></p>
         </div>
 
         <div class="form-field">

@@ -45,6 +45,7 @@ from .calibration import RoadCalibrator
 from .conflict import RiskLevel
 from .pipeline import ConflictPerceptionPipeline, parse_video_source
 from .policy import DEFAULT_OBJECT_POLICY_CONFIG
+from .settings import SettingsStore
 from .schema import (
     SchemaValidationError,
     _reject_non_finite_tree,
@@ -593,6 +594,7 @@ class AnalysisService:
         desktop_mode: bool = False,
         allow_shutdown: bool = False,
         shutdown_callback: Optional[Callable[[], None]] = None,
+        settings_store: Optional[SettingsStore] = None,
     ):
         if is_blank_path(runs_root) or type(runs_root) is bool or not isinstance(runs_root, (str, os.PathLike)):
             raise ValueError("runs_root 必须是非空目录路径")
@@ -610,6 +612,8 @@ class AnalysisService:
             raise ValueError("allow_shutdown 必须是布尔值")
         if shutdown_callback is not None and not callable(shutdown_callback):
             raise ValueError("shutdown_callback 必须可调用")
+        if settings_store is not None and not isinstance(settings_store, SettingsStore):
+            raise ValueError("settings_store 必须是 SettingsStore 实例")
 
         self.runs_root = Path(runs_root).expanduser().resolve()
         self.default_calib = Path(default_calib).expanduser().resolve()
@@ -620,6 +624,8 @@ class AnalysisService:
         self.desktop_mode = desktop_mode
         self.allow_shutdown = allow_shutdown
         self._shutdown_callback = shutdown_callback
+        # 用户级设置存储：负责记住跨会话的检测权重等偏好，默认写用户配置目录。
+        self.settings = settings_store if settings_store is not None else SettingsStore()
         self._lock = threading.Lock()
         self._jobs: Dict[str, _ServiceJob] = {}
         self._active_output_dirs: Dict[str, tuple[str, Path]] = {}
@@ -1385,7 +1391,7 @@ class AnalysisService:
         live_reconnect_attempts: int = 3,
         live_reconnect_delay_s: float = 1.0,
         record_video: Optional[bool] = None,
-        weights: str = str(DEFAULT_WEIGHTS),
+        weights: Optional[str] = None,
         tracker_config: str = str(DEFAULT_TRACKER),
         object_policy_config: str | Path = DEFAULT_OBJECT_POLICY_CONFIG,
         fps: Optional[float] = None,
@@ -1405,6 +1411,15 @@ class AnalysisService:
             raise ValueError("device 必须为非空字符串或 None")
         if output_dir is not None and (is_blank_path(output_dir) or type(output_dir) is bool):
             raise ValueError("output_dir 不能为空")
+
+        # 未显式指定权重时按"用户保存 > 自动发现 > 仓库默认"解析，让打包后的程序
+        # 只要用户设置过一次就能复用；全都缺失时退回仓库默认路径，由模型加载层报错。
+        resolved_weights = weights
+        if resolved_weights is None or (
+            isinstance(resolved_weights, str) and is_blank_path(resolved_weights)
+        ):
+            resolved_weights = self.resolve_default_weights() or str(DEFAULT_WEIGHTS)
+        weights = str(resolved_weights)
 
         resolved_calib = self._resolve_job_calibrator(
             calibrator=calibrator,
@@ -1740,6 +1755,47 @@ class AnalysisService:
 
         return sorted(seen.values(), key=lambda item: (item["label"], item["path"]))
 
+    def resolve_default_weights(self) -> Optional[str]:
+        """按"用户保存 > 自动发现 > 仓库默认"顺序解析默认检测权重。
+
+        返回 None 表示三处都没有可用的 .pt 文件：此时前端应提示用户指定权重，
+        而不是让作业在后台线程里以晦涩的 Ultralytics 异常失败。
+        """
+        saved = self.settings.get_weights_path()
+        if saved:
+            return saved
+        discovered = self._discover_weight_files()
+        if discovered:
+            # 优先选择名字里带 yolov8 的权重，其次取排序后的第一个。
+            preferred = [item for item in discovered if "yolov8" in Path(item["path"]).name.lower()]
+            return (preferred or discovered)[0]["path"]
+        if DEFAULT_WEIGHTS.is_file():
+            return str(DEFAULT_WEIGHTS)
+        return None
+
+    def get_settings(self) -> dict:
+        """返回设置摘要：已保存值、实际生效值、配置落盘位置与可选权重清单。"""
+        described = self.settings.describe()
+        resolved = self.resolve_default_weights()
+        return {
+            "config_path": described["config_path"],
+            "weights_path": described["weights_path"],
+            "resolved_weights": resolved,
+            "weights_ready": bool(resolved) and Path(resolved).is_file(),
+            "weights": self._discover_weight_files(),
+        }
+
+    def update_settings(self, body: Any) -> dict:
+        """更新用户设置；目前仅支持 weights_path（传 null/空串表示清除）。"""
+        if not isinstance(body, dict):
+            raise ValueError("请求体必须是 JSON 对象")
+        unknown = set(body.keys()) - {"weights_path"}
+        if unknown:
+            raise ValueError(f"包含不支持的设置项: {', '.join(sorted(unknown))}")
+        if "weights_path" in body:
+            self.settings.set_weights_path(body.get("weights_path"))
+        return self.get_settings()
+
     def get_system_info(self) -> dict:
         """探测运行环境、图形文件对话框能力、CUDA 可用性及本地权重清单。"""
         can_browse = False
@@ -1777,6 +1833,7 @@ class AnalysisService:
             "runs_root": str(self.runs_root),
             "default_calib": str(self.default_calib),
             "weights": self._discover_weight_files(),
+            "settings": self.get_settings(),
             "active_jobs": active_jobs,
             "total_runs": total_runs,
         }
@@ -2392,6 +2449,10 @@ def create_http_server(
                     self._send_json(HTTPStatus.OK, service.get_system_info())
                     return
 
+                if raw_path == "/api/settings":
+                    self._send_json(HTTPStatus.OK, service.get_settings())
+                    return
+
                 if raw_path == "/api/presets":
                     self._send_json(HTTPStatus.OK, service.list_presets())
                     return
@@ -2582,6 +2643,11 @@ def create_http_server(
                     self._send_json(HTTPStatus.OK, service.browse_file_dialog(body.get("kind")))
                     return
 
+                if raw_path == "/api/settings":
+                    body = self._read_json_body()
+                    self._send_json(HTTPStatus.OK, service.update_settings(body))
+                    return
+
                 if raw_path == "/api/calibration/frame":
                     body = self._read_json_body()
                     frame_idx = 0 if body.get("frame_index") is None else body.get("frame_index")
@@ -2761,6 +2827,21 @@ def create_fastapi_app(service: Optional[AnalysisService] = None):
             return _json_response(svc.request_shutdown())
         except _ServiceForbiddenError as exc:
             return _json_response({"error": str(exc)}, status_code=403)
+        except Exception as exc:
+            _raise_http(exc)
+
+    @app.get("/api/settings")
+    def get_settings():
+        try:
+            return _json_response(svc.get_settings())
+        except Exception as exc:
+            _raise_http(exc)
+
+    @app.post("/api/settings")
+    async def update_settings(request: Request):
+        try:
+            body = await _read_fastapi_json(request)
+            return _json_response(svc.update_settings(body))
         except Exception as exc:
             _raise_http(exc)
 

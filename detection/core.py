@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import sys
 import tempfile
 import time
 from collections import Counter
@@ -65,6 +66,13 @@ def load_model(weights: str | Path):
         # 只有标准模型名允许触发官方下载；自定义 best.pt 缺失时应提示路径错误。
         if path.name not in {f"yolov8{size}.pt" for size in "nslmx"}:
             raise FileNotFoundError(f"模型不存在：{path}；请提供本地检测权重。")
+        # 打包成 exe 后权重不会被打进只读的 _MEIPASS，也没有保证可用的网络；
+        # 此时明确提示用户在前端指定权重，而不是让 Ultralytics 抛下载失败。
+        if getattr(sys, "frozen", False) or os.environ.get("CM_OFFLINE_WEIGHTS") == "1":
+            raise FileNotFoundError(
+                f"模型不存在：{path}；打包后的程序不会自动下载权重，"
+                "请在网页控制台选择本地 .pt 文件并点击“设为默认”。"
+            )
         path.parent.mkdir(parents=True, exist_ok=True)
         # Ultralytics 从官方 assets release 下载标准 YOLOv8 权重。
     # YOLO 是 Ultralytics 的封装对象，内部包含 PyTorch 网络、类别名称和推理接口。

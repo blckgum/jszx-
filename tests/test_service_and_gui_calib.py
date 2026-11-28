@@ -1711,5 +1711,168 @@ class TestPipelineCtrvAnchorAndLiveDropIntegration(unittest.TestCase):
             self.assertEqual((by_idx_4k[1]["speed_kmh"], by_idx_4k[1]["risk_level"], by_idx_4k[1]["ttc_s"]), (5.0, 3, 0.5))
 
 
+class TestSettingsStoreAndWeightResolution(unittest.TestCase):
+    """用户级设置存储与"默认检测权重"解析链路。"""
+
+    def test_settings_store_roundtrip_and_validation(self):
+        from analysis.settings import SettingsStore
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config_path = root / "cfg" / "config.json"
+            weights = root / "yolov8n.pt"
+            weights.write_bytes(b"fake-weights")
+            store = SettingsStore(config_path)
+
+            self.assertIsNone(store.get_weights_path())
+            saved = store.set_weights_path(str(weights))
+            self.assertEqual(saved["weights_path"], str(weights.resolve()))
+            self.assertEqual(store.get_weights_path(), str(weights.resolve()))
+            # 重新实例化即可读到同一份配置，证明已落盘。
+            self.assertEqual(SettingsStore(config_path).get_weights_path(), str(weights.resolve()))
+            self.assertEqual(store.describe()["weights_available"], str(weights.resolve()))
+
+            with self.assertRaises(ValueError):
+                store.set_weights_path(str(root / "model.onnx"))
+            with self.assertRaises(ValueError):
+                store.set_weights_path(str(root / "missing.pt"))
+            with self.assertRaises(ValueError):
+                store.set_weights_path(123)
+
+            store.set_weights_path(None)
+            self.assertIsNone(store.get_weights_path())
+
+            # 权重文件被删除后不再返回过期路径。
+            store.set_weights_path(str(weights))
+            weights.unlink()
+            self.assertIsNone(store.get_weights_path())
+
+    def test_settings_store_tolerates_corrupt_and_missing_config(self):
+        from analysis.settings import SettingsStore
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            config_path = root / "config.json"
+            config_path.write_text("{not-a-json", encoding="utf-8")
+            store = SettingsStore(config_path)
+            self.assertEqual(store.load(), {})
+            self.assertIsNone(store.get_weights_path())
+            # 脏文件不阻塞写入：保存后恢复为合法 JSON。
+            weights = root / "w.pt"
+            weights.write_bytes(b"w")
+            store.set_weights_path(str(weights))
+            self.assertEqual(store.get_weights_path(), str(weights.resolve()))
+            self.assertTrue(config_path.read_text(encoding="utf-8").lstrip().startswith("{"))
+
+    def test_service_settings_api_and_default_resolution(self):
+        from analysis.settings import SettingsStore
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            weights = root / "best.pt"
+            weights.write_bytes(b"w")
+            store = SettingsStore(root / "config.json")
+            svc = AnalysisService(root / "runs", settings_store=store)
+
+            discovered = [{"label": "weights/a.pt", "path": str(root / "a.pt")}]
+            with mock.patch.object(
+                AnalysisService, "_discover_weight_files", return_value=discovered
+            ):
+                # 未保存时回落到自动发现的权重。
+                self.assertEqual(svc.resolve_default_weights(), str(root / "a.pt"))
+
+            updated = svc.update_settings({"weights_path": str(weights)})
+            self.assertEqual(updated["weights_path"], str(weights.resolve()))
+            # 保存值优先于自动发现。
+            with mock.patch.object(
+                AnalysisService, "_discover_weight_files", return_value=discovered
+            ):
+                self.assertEqual(svc.resolve_default_weights(), str(weights.resolve()))
+
+            info = svc.get_settings()
+            self.assertTrue(info["weights_ready"])
+            self.assertEqual(info["resolved_weights"], str(weights.resolve()))
+
+            with self.assertRaises(ValueError):
+                svc.update_settings({"weights_path": str(weights), "unknown_key": 1})
+            with self.assertRaises(ValueError):
+                svc.update_settings("not-a-dict")
+
+            cleared = svc.update_settings({"weights_path": None})
+            self.assertIsNone(cleared["weights_path"])
+
+    def test_start_job_uses_saved_weights_and_falls_back_to_default(self):
+        from analysis.settings import SettingsStore
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            weights = root / "best.pt"
+            weights.write_bytes(b"w")
+            store = SettingsStore(root / "config.json")
+            svc = AnalysisService(root / "runs", settings_store=store)
+
+            recorded = {}
+
+            class _Factory:
+                def __init__(self, **kwargs):
+                    recorded.update(kwargs)
+
+                def process_video(self, **kwargs):
+                    return {"status": "ok", "frames_processed": 0}
+
+            missing_default = root / "checkpoints" / "yolo" / "yolov8n.pt"
+            with mock.patch.object(
+                AnalysisService, "_discover_weight_files", return_value=[]
+            ), mock.patch.object(
+                sys.modules["analysis.service"], "DEFAULT_WEIGHTS", missing_default
+            ):
+                # 没有任何可用权重时退回仓库默认路径，由模型加载层给出明确错误。
+                job = svc.start_job(
+                    str(root / "missing.mp4"),
+                    calibrator=_sample_calibrator(),
+                    pipeline_factory=_Factory,
+                )
+                self.assertEqual(Path(recorded["weights"]), missing_default)
+                svc.stop_job(job["job_id"], wait_timeout_s=2.0)
+
+                # 保存过默认权重后，新建作业自动使用它而无需前端传参。
+                svc.update_settings({"weights_path": str(weights)})
+                job = svc.start_job(
+                    str(root / "missing.mp4"),
+                    calibrator=_sample_calibrator(),
+                    pipeline_factory=_Factory,
+                )
+                self.assertEqual(Path(recorded["weights"]), weights.resolve())
+                svc.stop_job(job["job_id"], wait_timeout_s=2.0)
+
+                # 显式传入的 weights 优先级最高。
+                explicit = root / "explicit.pt"
+                explicit.write_bytes(b"w")
+                job = svc.start_job(
+                    str(root / "missing.mp4"),
+                    calibrator=_sample_calibrator(),
+                    weights=str(explicit),
+                    pipeline_factory=_Factory,
+                )
+                self.assertTrue(os.path.samefile(recorded["weights"], explicit))
+                svc.stop_job(job["job_id"], wait_timeout_s=2.0)
+
+    def test_frozen_mode_reports_clear_missing_weight_error(self):
+        import detection.core as detection_core
+
+        fake_ultralytics = types.ModuleType("ultralytics")
+        fake_ultralytics.YOLO = object
+        with tempfile.TemporaryDirectory() as tmp:
+            missing = Path(tmp) / "yolov8n.pt"
+            with mock.patch.dict(sys.modules, {"ultralytics": fake_ultralytics}), mock.patch.object(
+                detection_core.sys, "frozen", True, create=True
+            ):
+                with self.assertRaises(FileNotFoundError) as ctx:
+                    detection_core.load_model(missing)
+            message = str(ctx.exception)
+            self.assertIn("不会自动下载权重", message)
+            self.assertIn("设为默认", message)
+
+
 if __name__ == "__main__":
     unittest.main()
