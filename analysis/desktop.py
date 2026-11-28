@@ -24,11 +24,12 @@ import subprocess
 import sys
 import threading
 import time
-from typing import Iterator, List, Optional
+from typing import Iterator, List, Optional, Tuple
 from urllib.error import URLError
 from urllib.request import urlopen
 from uuid import uuid4
 import webbrowser
+import importlib.util
 
 if os.name == "nt":
     import msvcrt
@@ -185,6 +186,62 @@ def _open_url(
     logger.info("Launching default system browser for %s", url)
     webbrowser.open(url)
     return None
+
+
+WINDOW_MODES = ("auto", "webview", "browser")
+
+
+def is_webview_available() -> bool:
+    """检测可选依赖 pywebview（Edge WebView2 内嵌窗口）是否可用。"""
+    try:
+        return importlib.util.find_spec("webview") is not None
+    except Exception:
+        return False
+
+
+def resolve_window_mode(window_mode: str = "auto", *, browser_only: bool = False) -> str:
+    """把 auto / browser-only 归一为最终窗口实现：webview 或 browser。"""
+    if not isinstance(window_mode, str) or window_mode.strip().lower() not in WINDOW_MODES:
+        raise ValueError(f"window_mode 必须是 {'/'.join(WINDOW_MODES)} 之一")
+    mode = window_mode.strip().lower()
+    if browser_only:
+        return "browser"
+    if mode == "auto":
+        return "webview" if is_webview_available() else "browser"
+    return mode
+
+
+def _run_webview_window(
+    url: str,
+    *,
+    title: str,
+    width: int,
+    height: int,
+    logger: logging.Logger,
+) -> None:
+    """用 pywebview 打开内嵌 WebView2 窗口；阻塞直到用户关闭窗口。
+
+    pywebview 的 GUI 事件循环必须占用主线程，因此只在主线程调用。
+    """
+    try:
+        import webview  # 可选依赖，未安装时回退浏览器 App 模式
+    except Exception as exc:  # noqa: BLE001 - 依赖缺失/平台不支持统一转成可读错误
+        raise RuntimeError(
+            "已指定 --window webview，但未安装 pywebview；"
+            "请执行 pip install pywebview 后重试"
+        ) from exc
+
+    logger.info("Launching WebView2 window (%sx%s): %s", width, height, url)
+    webview.create_window(
+        title,
+        url,
+        width=int(width),
+        height=int(height),
+        min_size=(1024, 640),
+        text_select=True,
+    )
+    webview.start()
+    logger.info("WebView2 window closed by user")
 
 
 def _check_existing_instance(instance_path: Path, logger: logging.Logger) -> Optional[str]:
@@ -345,8 +402,11 @@ def run_desktop(
     browser_only: bool = False,
     no_open: bool = False,
     app_data_dir: Optional[str | Path] = None,
+    window_mode: str = "auto",
+    window_title: str = "CampusMotion 校园道路冲突感知与车速预警",
+    window_size: Tuple[int, int] = (1440, 920),
 ) -> int:
-    """运行独立桌面应用宿主直到浏览器窗口关闭或收到服务关停信号。"""
+    """运行独立桌面应用宿主直到窗口关闭或收到服务关停信号。"""
     if not isinstance(host, str) or not host.strip():
         raise ValueError("host 不能为空")
     if port is not None and (type(port) is not int or not (0 <= port <= 65535)):
@@ -355,6 +415,15 @@ def run_desktop(
         raise ValueError("runs_root 不能为空")
     if is_blank_path(default_calib) or type(default_calib) is bool:
         raise ValueError("default_calib 不能为空")
+    if type(window_size) is not tuple or len(window_size) != 2 or not all(
+        type(v) is int and 640 <= v <= 8192 for v in window_size
+    ):
+        raise ValueError("window_size 必须是 (宽, 高) 且各在 640..8192 范围内")
+    effective_window_mode = resolve_window_mode(window_mode, browser_only=browser_only)
+    if effective_window_mode == "webview" and not is_webview_available():
+        raise RuntimeError(
+            "已指定 --window webview，但未安装 pywebview；请执行 pip install pywebview 后重试"
+        )
 
     data_dir = (
         Path(app_data_dir).expanduser().resolve()
@@ -427,12 +496,23 @@ def run_desktop(
                 logger.info("CampusMotion desktop server listening at %s", url)
 
             if not no_open:
-                browser_proc = _open_url(
-                    url,
-                    app_data_dir=data_dir,
-                    browser_only=browser_only,
-                    logger=logger,
-                )
+                if effective_window_mode == "webview":
+                    # WebView2 的 GUI 循环必须占用主线程，窗口关闭即视为退出信号
+                    _run_webview_window(
+                        url,
+                        title=window_title,
+                        width=window_size[0],
+                        height=window_size[1],
+                        logger=logger,
+                    )
+                    shutdown_event.set()
+                else:
+                    browser_proc = _open_url(
+                        url,
+                        app_data_dir=data_dir,
+                        browser_only=browser_only,
+                        logger=logger,
+                    )
 
             try:
                 while not shutdown_event.is_set():
@@ -529,6 +609,19 @@ def main(argv: Optional[List[str]] = None) -> int:
         help="默认标定 YAML 配置路径，默认 <repo>/configs/calibration.yaml",
     )
     parser.add_argument(
+        "--window",
+        choices=list(WINDOW_MODES),
+        default="auto",
+        help="窗口实现：auto=有 pywebview 用内嵌 WebView2，否则回退浏览器 App 模式（默认）；"
+        "webview=强制内嵌窗口；browser=强制浏览器 App 模式",
+    )
+    parser.add_argument(
+        "--window-size",
+        type=str,
+        default="1440x920",
+        help="内嵌窗口尺寸，形如 1440x920（仅 --window webview/auto 生效）",
+    )
+    parser.add_argument(
         "--browser-only",
         action="store_true",
         help="强制回退使用系统默认浏览器标签页打开，而不启动独立 App 窗口",
@@ -548,6 +641,17 @@ def main(argv: Optional[List[str]] = None) -> int:
         parser.error("--runs-root 不能为空")
     if not args.default_calib.strip():
         parser.error("--default-calib 不能为空")
+    window_size = (1440, 920)
+    if args.window_size.strip():
+        raw = args.window_size.strip().lower().replace("x", " ").replace("*", " ").replace(",", " ")
+        parts = raw.split()
+        try:
+            parsed = (int(parts[0]), int(parts[1]))
+        except (IndexError, ValueError):
+            parser.error("--window-size 需形如 1440x920")
+        if len(parts) != 2 or not all(640 <= v <= 8192 for v in parsed):
+            parser.error("--window-size 宽高需在 640..8192 范围内")
+        window_size = parsed
 
     return run_desktop(
         host=args.host,
@@ -556,6 +660,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         default_calib=args.default_calib,
         browser_only=bool(args.browser_only),
         no_open=bool(args.no_open),
+        window_mode=args.window,
+        window_size=window_size,
     )
 
 

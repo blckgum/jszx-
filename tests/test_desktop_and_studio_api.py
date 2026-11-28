@@ -2319,5 +2319,163 @@ class TestSettingsApi(unittest.TestCase):
                 server.server_close()
 
 
+class TestWindowModeResolution(unittest.TestCase):
+    """WebView2 内嵌窗口与浏览器 App 模式的模式解析与参数校验。"""
+
+    def test_resolve_window_mode_values(self) -> None:
+        self.assertEqual(desktop_mod.resolve_window_mode("browser"), "browser")
+        self.assertEqual(desktop_mod.resolve_window_mode("BROWSER"), "browser")
+        # auto 取决于 pywebview 是否安装，但结果只能是两种之一
+        self.assertIn(
+            desktop_mod.resolve_window_mode("auto"), ("webview", "browser")
+        )
+        # browser_only 强制回退浏览器，即使显式要求 webview
+        self.assertEqual(
+            desktop_mod.resolve_window_mode("webview", browser_only=True), "browser"
+        )
+
+    def test_resolve_window_mode_rejects_unknown(self) -> None:
+        for bad in ("electron", "", " webview2 ", None, 1, True):
+            with self.assertRaises(ValueError):
+                desktop_mod.resolve_window_mode(bad)  # type: ignore[arg-type]
+
+    def test_is_webview_available_returns_bool(self) -> None:
+        self.assertIsInstance(desktop_mod.is_webview_available(), bool)
+
+    def test_run_desktop_validates_window_size(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for bad in ((100, 920), (1440,), (1440, 920, 1), "1440x920"):
+                with self.assertRaises(ValueError):
+                    desktop_mod.run_desktop(
+                        port=0,
+                        runs_root=str(root / "runs"),
+                        default_calib=str(root / "calib.yaml"),
+                        no_open=True,
+                        app_data_dir=root / "appdata",
+                        window_size=bad,  # type: ignore[arg-type]
+                    )
+
+    def test_run_desktop_validates_window_mode(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with self.assertRaises(ValueError):
+                desktop_mod.run_desktop(
+                    port=0,
+                    runs_root=str(root / "runs"),
+                    default_calib=str(root / "calib.yaml"),
+                    no_open=True,
+                    app_data_dir=root / "appdata",
+                    window_mode="electron",
+                )
+
+    def test_run_desktop_webview_requires_pywebview(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with mock.patch.object(desktop_mod, "is_webview_available", return_value=False):
+                with self.assertRaises(RuntimeError):
+                    desktop_mod.run_desktop(
+                        port=0,
+                        runs_root=str(root / "runs"),
+                        default_calib=str(root / "calib.yaml"),
+                        no_open=True,
+                        app_data_dir=root / "appdata",
+                        window_mode="webview",
+                    )
+
+    def test_window_size_parser_accepts_common_forms(self) -> None:
+        for raw, expected in (
+            ("1440x920", (1440, 920)),
+            ("1024X768", (1024, 768)),
+            ("1600*900", (1600, 900)),
+            ("1280,720", (1280, 720)),
+        ):
+            main = desktop_mod.main
+            self.assertTrue(callable(main))
+            # 直接校验解析逻辑：非法输入由 argparse.error 抛 SystemExit
+            with mock.patch.object(desktop_mod, "run_desktop", return_value=0) as patched:
+                self.assertEqual(
+                    main(["--no-open", "--port", "0", "--window-size", raw]), 0
+                )
+            self.assertEqual(patched.call_args.kwargs["window_size"], expected)
+
+
+class TestJobTracksApi(unittest.TestCase):
+    """GET /api/jobs/{id}/tracks 暴露逐帧实时轨迹快照（供前端轨迹面板）。"""
+
+    def _mk_job(self, svc, job_id: str, twin: dict | None):
+        from analysis.service import _ServiceJob
+
+        job = _ServiceJob(
+            job_id=job_id,
+            source="0",
+            output_dir=str(Path(svc.runs_root) / job_id),
+            status="running",
+        )
+        with job.cond:
+            job.frames_processed = 42
+            job.latest_timestamp_s = 1.4
+            job.frame_seq = 42
+            job.latest_twin = twin
+        return job
+
+    def test_tracks_endpoint_returns_snapshot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            svc = AnalysisService(root / "runs")
+            twin = {
+                "frameIndex": 41,
+                "timestampS": 1.4,
+                "maxSpeedKmh": 31.5,
+                "minTtcS": 2.2,
+                "riskLevel": 2,
+                "vehicles": [{"trackId": 5, "kind": "car", "speedKmh": 31.5, "riskLevel": 2}],
+                "vrus": [{"trackId": 7, "kind": "pedestrian", "speedKmh": 3.1, "riskLevel": 1}],
+                "conflicts": [
+                    {"vehTrackId": 5, "pedTrackId": 7, "riskLevel": 2, "ttcSeconds": 2.2}
+                ],
+            }
+            svc._jobs["job_t"] = self._mk_job(svc, "job_t", twin)
+            server = create_http_server(svc, host="127.0.0.1", port=0)
+            port = server.server_address[1]
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                base = f"http://127.0.0.1:{port}"
+                status, body = _http_json(f"{base}/api/jobs/job_t/tracks")
+                self.assertEqual(status, 200)
+                self.assertEqual(body["job_id"], "job_t")
+                self.assertEqual(body["status"], "running")
+                self.assertEqual(body["frame_index"], 41)
+                self.assertEqual(body["risk_level"], 2)
+                self.assertAlmostEqual(body["max_speed_kmh"], 31.5)
+                self.assertEqual(len(body["vehicles"]), 1)
+                self.assertEqual(len(body["vrus"]), 1)
+                self.assertEqual(len(body["conflicts"]), 1)
+                self.assertEqual(body["frame_seq"], 42)
+                self.assertAlmostEqual(body["latest_timestamp_s"], 1.4)
+
+                # 未知作业返回 404；尚无快照时字段退化为空列表/None 而不是报错。
+                status, body = _http_json(f"{base}/api/jobs/nope/tracks")
+                self.assertEqual(status, 404)
+                svc._jobs["job_empty"] = self._mk_job(svc, "job_empty", None)
+                status, body = _http_json(f"{base}/api/jobs/job_empty/tracks")
+                self.assertEqual(status, 200)
+                self.assertEqual(body["vehicles"], [])
+                self.assertEqual(body["vrus"], [])
+                self.assertEqual(body["conflicts"], [])
+                self.assertIsNone(body["frame_index"])
+            finally:
+                server.shutdown()
+                server.server_close()
+
+    def test_tracks_accessor_rejects_blank_job_id(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            svc = AnalysisService(Path(tmp) / "runs")
+            for bad in ("", "   ", None):
+                with self.assertRaises(ValueError):
+                    svc.get_job_tracks(bad)
+
+
 if __name__ == "__main__":
     unittest.main()

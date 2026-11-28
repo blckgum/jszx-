@@ -1632,6 +1632,26 @@ class AnalysisService:
                 "alerts": alerts,
             }
 
+    def get_job_tracks(self, job_id: str) -> dict:
+        """返回作业最近一帧的实时轨迹分析快照（供前端轨迹面板轮询）。"""
+        job = self._get_job_obj(job_id)
+        with job.cond:
+            twin = job.latest_twin
+            return {
+                "job_id": job.job_id,
+                "status": job.status,
+                "frame_seq": job.frame_seq,
+                "frames_processed": job.frames_processed,
+                "latest_timestamp_s": job.latest_timestamp_s,
+                "frame_index": twin.get("frameIndex") if isinstance(twin, dict) else None,
+                "risk_level": twin.get("riskLevel") if isinstance(twin, dict) else None,
+                "max_speed_kmh": twin.get("maxSpeedKmh") if isinstance(twin, dict) else None,
+                "min_ttc_s": twin.get("minTtcS") if isinstance(twin, dict) else None,
+                "vehicles": list(twin.get("vehicles") or []) if isinstance(twin, dict) else [],
+                "vrus": list(twin.get("vrus") or []) if isinstance(twin, dict) else [],
+                "conflicts": list(twin.get("conflicts") or []) if isinstance(twin, dict) else [],
+            }
+
     def get_job_latest_jpeg(self, job_id: str) -> Optional[bytes]:
         """获取作业最近一帧渲染画面的 JPEG 字节流。"""
         job = self._get_job_obj(job_id)
@@ -2605,6 +2625,9 @@ def create_http_server(
                         assert since_seq is not None and limit is not None
                         self._send_json(HTTPStatus.OK, service.get_job_alerts(job_id, since_seq=since_seq, limit=limit))
                         return
+                    if sub == "tracks":
+                        self._send_json(HTTPStatus.OK, service.get_job_tracks(job_id))
+                        return
                     if sub == "mjpeg":
                         max_frames = self._parse_int_query(query, "max_frames", None)
                         if max_frames is not None and max_frames < 1:
@@ -3097,6 +3120,13 @@ def create_fastapi_app(service: Optional[AnalysisService] = None):
     def job_alerts(job_id: str, since: int = 0, limit: int = 100):
         try:
             return _json_response(svc.get_job_alerts(job_id, since_seq=since, limit=limit))
+        except Exception as exc:
+            _raise_http(exc)
+
+    @app.get("/api/jobs/{job_id}/tracks")
+    def job_tracks(job_id: str):
+        try:
+            return _json_response(svc.get_job_tracks(job_id))
         except Exception as exc:
             _raise_http(exc)
 
