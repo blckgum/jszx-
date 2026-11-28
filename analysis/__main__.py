@@ -256,14 +256,26 @@ def main(argv: list[str] | None = None):
     parser.add_argument(
         "--live-reconnect-attempts",
         type=int,
-        default=3,
-        help="实时流断流后的最大连续重连次数（0 表示不重连），默认 3",
+        default=-1,
+        help="实时流断流后的最大连续重连次数：-1 无限重试（默认）、0 不重连、N 为有界次数",
     )
     parser.add_argument(
         "--live-reconnect-delay",
         type=float,
         default=1.0,
         help="实时流重连等待间隔 (秒)，默认 1.0",
+    )
+    parser.add_argument(
+        "--live-stall-timeout",
+        type=float,
+        default=2.0,
+        help="实时流取帧等待上限 (秒)，超时即视为断流并进入重连，默认 2.0",
+    )
+    parser.add_argument(
+        "--async-publish",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="实时流把渲染/编码/推送放到独立线程（默认实时流开启、录像关闭）",
     )
     parser.add_argument(
         "--show",
@@ -318,10 +330,12 @@ def main(argv: list[str] | None = None):
         parser.error("--speed-limit 必须为正数")
     if not math.isfinite(args.parking_speed) or args.parking_speed < 0:
         parser.error("--parking-speed 必须为有限非负数")
-    if args.live_reconnect_attempts < 0:
-        parser.error("--live-reconnect-attempts 必须是 >= 0 的整数")
+    if args.live_reconnect_attempts < -1:
+        parser.error("--live-reconnect-attempts 必须是 >= -1 的整数（-1 表示无限重试）")
     if not math.isfinite(args.live_reconnect_delay) or args.live_reconnect_delay < 0:
         parser.error("--live-reconnect-delay 必须为有限非负数")
+    if not math.isfinite(args.live_stall_timeout) or args.live_stall_timeout <= 0:
+        parser.error("--live-stall-timeout 必须为有限正数")
     if args.source is None and args.tracks is None:
         parser.error("必须至少指定 --source 或 --tracks")
     # 提前拒绝空白路径字符串：Python 中 Path("") 等价于当前目录 '.'，
@@ -451,6 +465,7 @@ def main(argv: list[str] | None = None):
         live_drop_stale_frames=args.live_drop_stale_frames,
         live_reconnect_attempts=args.live_reconnect_attempts,
         live_reconnect_delay_s=args.live_reconnect_delay,
+        live_stall_timeout_s=args.live_stall_timeout,
         record_video=args.record_video,
     )
 
@@ -483,6 +498,7 @@ def main(argv: list[str] | None = None):
             output_dir=out_dir,
             show_window=args.show,
             max_frames=args.max_frames,
+            async_publish=args.async_publish,
         )
     _save_synthetic_calib()
     return 0

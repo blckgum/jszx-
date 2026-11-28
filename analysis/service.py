@@ -1665,6 +1665,39 @@ class AnalysisService:
             if finished:
                 break
 
+    def wait_latest_frame(
+        self,
+        job_id: str,
+        *,
+        after_seq: int = 0,
+        timeout_s: float = 1.0,
+    ) -> Optional[dict]:
+        """阻塞等待比 after_seq 更新的渲染帧。
+
+        返回 ``{"seq", "jpeg", "frame_index", "timestamp_s", "status"}``；作业已结束且没有
+        更新的帧时返回 None，供 WebSocket 端点判定收尾。帧数据与 MJPEG 通道共用同一个
+        单槽（``latest_jpeg`` + ``frame_seq``），因此两条通道永远不会互相阻塞或重复编码。
+        """
+        if type(after_seq) is not int or after_seq < 0:
+            raise ValueError("after_seq 必须是非负整数")
+        if not isinstance(timeout_s, (int, float)) or not timeout_s > 0:
+            raise ValueError("timeout_s 必须是正数")
+        job = self._get_job_obj(job_id)
+        with job.cond:
+            while job.frame_seq <= after_seq:
+                if job.status in ("completed", "stopped", "failed") or job.stop_event.is_set():
+                    return None
+                if not job.cond.wait(timeout=timeout_s):
+                    if job.frame_seq <= after_seq:
+                        return None
+            return {
+                "seq": job.frame_seq,
+                "jpeg": job.latest_jpeg,
+                "frame_index": job.frames_processed,
+                "timestamp_s": job.latest_timestamp_s,
+                "status": job.status,
+            }
+
     def _discover_weight_files(self) -> List[dict]:
         """扫描仓库根目录、weights/ 与 checkpoints/ 下的 .pt 模型权重文件。"""
         repo_root = Path(__file__).resolve().parents[1]
@@ -3017,6 +3050,39 @@ def create_fastapi_app(service: Optional[AnalysisService] = None):
                 await asyncio.sleep(0.05)
         except WebSocketDisconnect:
             return
+
+    @app.websocket("/ws/jobs/{job_id}/frames")
+    async def ws_job_frames(websocket: WebSocket, job_id: str):
+        """把渲染帧以二进制 JPEG 直接推到浏览器，替代 <img src=".../mjpeg">。
+
+        MJPEG 走 multipart 响应，必须占用一条长连接且无法被 JS 主动丢弃积压帧；
+        WebSocket 每帧一条独立消息，前端只需渲染最新一条，网络抖动时旧帧自然过期。
+        """
+        try:
+            svc.get_job_status(job_id)
+        except Exception:
+            await websocket.close(code=1008)
+            return
+        await websocket.accept()
+        cursor = 0
+        try:
+            while True:
+                payload = await asyncio.to_thread(
+                    svc.wait_latest_frame, job_id, after_seq=cursor, timeout_s=1.0
+                )
+                if payload is None:
+                    break
+                cursor = payload["seq"]
+                if payload["jpeg"]:
+                    await websocket.send_bytes(payload["jpeg"])
+        except WebSocketDisconnect:
+            return
+        except Exception:
+            pass
+        try:
+            await websocket.close()
+        except Exception:
+            pass
 
     return app
 

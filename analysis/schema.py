@@ -185,7 +185,8 @@ def validate_configuration(data):
     if "include_cyclist_vru" in data and type(data["include_cyclist_vru"]) is not bool:
         raise SchemaValidationError("configuration.include_cyclist_vru 必须是布尔值")
     if "live_reconnect_attempts" in data:
-        _integer(data["live_reconnect_attempts"], "configuration.live_reconnect_attempts", minimum=0)
+        # -1 是「无限重连」的生产默认值（摄像头抖动/交换机重启后自愈），0 表示禁用重连。
+        _integer(data["live_reconnect_attempts"], "configuration.live_reconnect_attempts", minimum=-1)
     if "live_reconnect_delay_s" in data:
         _finite_number(data["live_reconnect_delay_s"], "configuration.live_reconnect_delay_s", minimum=0)
 

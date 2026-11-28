@@ -336,7 +336,7 @@ class TestPipelineObbAndRtspReconnect(unittest.TestCase):
         for bad_kw in (
             {"include_cyclist_vru": 1},
             {"include_cyclist_vru": "true"},
-            {"live_reconnect_attempts": -1},
+            {"live_reconnect_attempts": -2},
             {"live_reconnect_attempts": True},
             {"live_reconnect_attempts": 1.5},
             {"live_reconnect_delay_s": -0.5},
@@ -358,6 +358,14 @@ class TestPipelineObbAndRtspReconnect(unittest.TestCase):
         self.assertIs(snap["include_cyclist_vru"], True)
         self.assertEqual(snap["live_reconnect_attempts"], 5)
         self.assertEqual(snap["live_reconnect_delay_s"], 0.25)
+        # -1 表示无限重连，是合法配置（生产默认值）。
+        self.assertEqual(
+            ConflictPerceptionPipeline(calibrator=calib, live_reconnect_attempts=-1)
+            ._configuration_snapshot(25.0)["live_reconnect_attempts"],
+            -1,
+        )
+        with self.assertRaises(ValueError):
+            ConflictPerceptionPipeline(calibrator=calib, live_stall_timeout_s=0)
 
     def test_obb_ssm_pipeline_draws_vehicle_obb(self):
         calib = _sample_calibrator()
@@ -521,7 +529,7 @@ class TestPipelineObbAndRtspReconnect(unittest.TestCase):
             _write_dummy_video(vpath, n_frames=2, fps=10.0, size=(64, 64))
 
             for bad_cli in (
-                ["--source", str(vpath), "--demo", "--live-reconnect-attempts", "-1"],
+                ["--source", str(vpath), "--demo", "--live-reconnect-attempts", "-2"],
                 ["--source", str(vpath), "--demo", "--live-reconnect-delay", "-0.1"],
                 ["--source", str(vpath), "--demo", "--live-reconnect-delay", "nan"],
                 ["--source", str(vpath), "--demo", "--live-reconnect-delay", "inf"],
@@ -538,14 +546,17 @@ class TestPipelineObbAndRtspReconnect(unittest.TestCase):
                     "--demo",
                     "--output", str(root / "cli_out"),
                     "--include-cyclist-vru",
-                    "--live-reconnect-attempts", "5",
+                    "--live-reconnect-attempts", "-1",
                     "--live-reconnect-delay", "0.5",
+                    "--live-stall-timeout", "1.5",
                 ])
             self.assertEqual(rc, 0)
             kwargs = m_pipe.call_args.kwargs
             self.assertIs(kwargs["include_cyclist_vru"], True)
-            self.assertEqual(kwargs["live_reconnect_attempts"], 5)
+            # -1 = 无限重连（现场默认值），必须能原样透传到管线，不能被当作非法值拦下。
+            self.assertEqual(kwargs["live_reconnect_attempts"], -1)
             self.assertEqual(kwargs["live_reconnect_delay_s"], 0.5)
+            self.assertEqual(kwargs["live_stall_timeout_s"], 1.5)
 
     def test_pipeline_obb_ssm_with_vru_renders_hud_and_passes_schema(self):
         calib = _sample_calibrator()

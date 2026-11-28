@@ -41,6 +41,7 @@ from .conflict import (
     build_conflict_maps,
 )
 from .events import ConflictEventTracker
+from .realtime import FramePublisher
 from .policy import DEFAULT_OBJECT_POLICY_CONFIG, object_policy, read_object_policy_config
 from .provenance import collect_provenance
 from .speed import SpeedEstimator, SpeedReading
@@ -225,8 +226,9 @@ class ConflictPerceptionPipeline:
         include_cyclist_vru: bool = False,
         compensate_anchor_bias: bool = False,
         live_drop_stale_frames: bool = False,
-        live_reconnect_attempts: int = 3,
+        live_reconnect_attempts: int = -1,
         live_reconnect_delay_s: float = 1.0,
+        live_stall_timeout_s: float = 2.0,
         record_video: Optional[bool] = None,
     ):
         if type(speed_limit_kmh) not in (int, float) or not math.isfinite(speed_limit_kmh) or speed_limit_kmh <= 0:
@@ -316,14 +318,22 @@ class ConflictPerceptionPipeline:
         # 避免实时运行把 1080p 视频无条件写盘而拖垮产线。
         if record_video is not None and type(record_video) is not bool:
             raise ValueError("record_video 必须是布尔值或 None")
-        if type(live_reconnect_attempts) is not int or live_reconnect_attempts < 0:
-            raise ValueError("live_reconnect_attempts 必须是 >= 0 的整数")
+        # -1 表示断流后无限重连（现场布控的默认行为：摄像头抖动或交换机重启后自愈），
+        # 0 表示禁用重连，正整数为有界重试次数。
+        if type(live_reconnect_attempts) is not int or live_reconnect_attempts < -1:
+            raise ValueError("live_reconnect_attempts 必须是 >= -1 的整数")
         if (
             type(live_reconnect_delay_s) not in (int, float)
             or not math.isfinite(live_reconnect_delay_s)
             or live_reconnect_delay_s < 0
         ):
             raise ValueError("live_reconnect_delay_s 必须为有限非负数")
+        if (
+            type(live_stall_timeout_s) not in (int, float)
+            or not math.isfinite(live_stall_timeout_s)
+            or live_stall_timeout_s <= 0
+        ):
+            raise ValueError("live_stall_timeout_s 必须为有限正数")
 
         self.calibrator = calibrator
         self.weights = weights
@@ -352,6 +362,7 @@ class ConflictPerceptionPipeline:
         self.live_drop_stale_frames = live_drop_stale_frames
         self.live_reconnect_attempts = live_reconnect_attempts
         self.live_reconnect_delay_s = float(live_reconnect_delay_s)
+        self.live_stall_timeout_s = float(live_stall_timeout_s)
         self.record_video = record_video
         # 最近一次运行的分阶段延迟样本，供 --show-window 之外的监控端点读取。
         self._latency_samples: Dict[str, List[float]] = {}
@@ -446,6 +457,7 @@ class ConflictPerceptionPipeline:
             "live_drop_stale_frames": self.live_drop_stale_frames,
             "live_reconnect_attempts": self.live_reconnect_attempts,
             "live_reconnect_delay_s": self.live_reconnect_delay_s,
+            "live_stall_timeout_s": self.live_stall_timeout_s,
             "record_video": self.record_video,
             "ema_alpha": self.ema_alpha,
             "window_size_frames": self.speed_estimator.window_size,
@@ -1013,8 +1025,18 @@ class ConflictPerceptionPipeline:
         expected_width: int,
         expected_height: int,
     ) -> tuple[bool, Optional[object]]:
-        """实时流断流后连续重连，校验打开状态、首帧解码及分辨率匹配。"""
-        for attempt in range(1, self.live_reconnect_attempts + 1):
+        """实时流断流后连续重连，校验打开状态、首帧解码及分辨率匹配。
+
+        ``live_reconnect_attempts`` 为 -1 时无限重试（现场布控自愈：摄像头断电、
+        交换机重启后无需人工重启服务），为重试次数上限时按次退出。无限模式下
+        只在第 1 次与每第 10 次打印日志，避免断网时刷屏。
+        """
+        attempt = 0
+        while True:
+            attempt += 1
+            if self.live_reconnect_attempts >= 0 and attempt > self.live_reconnect_attempts:
+                return False, None
+
             old_cap = cap_holder[0]
             if old_cap is not None:
                 try:
@@ -1025,9 +1047,13 @@ class ConflictPerceptionPipeline:
             if self.live_reconnect_delay_s > 0:
                 time.sleep(self.live_reconnect_delay_s)
 
-            print(
-                f"[!] 实时流断流，尝试第 {attempt}/{self.live_reconnect_attempts} 次重连: {src_label}"
-            )
+            if self.live_reconnect_attempts < 0:
+                if attempt == 1 or attempt % 10 == 0:
+                    print(f"[!] 实时流断流，第 {attempt} 次重连（无限重试模式）: {src_label}")
+            else:
+                print(
+                    f"[!] 实时流断流，尝试第 {attempt}/{self.live_reconnect_attempts} 次重连: {src_label}"
+                )
             new_cap = cv2.VideoCapture(capture_arg)
             cap_holder[0] = new_cap
             _shrink_capture_buffer(new_cap)
@@ -1069,6 +1095,7 @@ class ConflictPerceptionPipeline:
         alert_callback: Optional[Callable[[dict], object]] = None,
         stop_event: Optional[threading.Event] = None,
         record_video: Optional[bool] = None,
+        async_publish: Optional[bool] = None,
     ) -> dict:
         """端到端处理本地视频、USB 摄像头或 RTSP/HTTP 实时流，输出渲染视频与告警日志
 
@@ -1092,6 +1119,11 @@ class ConflictPerceptionPipeline:
             resolved_record = not is_live_stream
         if type(resolved_record) is not bool:
             raise ValueError("record_video 必须是布尔值或 None")
+        # 实时流的发布（JPEG 编码 + 推送）放到独立线程，主循环只做最新帧覆盖投递；
+        # 录像分析保持同步，保证离线结果与既有测试的时序完全不变。
+        resolved_async_publish = async_publish if async_publish is not None else is_live_stream
+        if type(resolved_async_publish) is not bool:
+            raise ValueError("async_publish 必须是布尔值或 None")
         out_dir = Path(output_dir).expanduser().resolve()
         out_dir.mkdir(parents=True, exist_ok=True)
         init_started_at = time.perf_counter()
@@ -1251,6 +1283,14 @@ class ConflictPerceptionPipeline:
         frame_idx = 0
         live_reconnect_count = 0
         live_dropped_frames = 0
+        publisher: Optional[FramePublisher] = None
+        publisher_stats: Dict[str, float] = {}
+        publish_dropped = 0
+        publish_async = False
+        # --show 预览必须留在主线程（多数平台不允许非主线程调用 imshow），此时退回同步发布。
+        if resolved_async_publish and frame_callback is not None and not show_window:
+            publisher = FramePublisher(frame_callback).start()
+            publish_async = True
         t_start = time.perf_counter()
         # 分阶段延迟采样：把“卡在哪一段”变成可观测数字，而不再只能看整体 FPS。
         latency_samples: Dict[str, List[float]] = {
@@ -1291,13 +1331,15 @@ class ConflictPerceptionPipeline:
 
                 t_read_start = time.perf_counter()
                 if isinstance(cap, LatestFrameCapture):
-                    ok, frame, raw_pts_ms = cap.read_with_pts()
+                    # 抓帧线程若卡死（驱动挂起/网络中断），这里的等待会超时并落入重连分支，
+                    # 等价于一个不依赖额外线程的看门狗。
+                    ok, frame, raw_pts_ms = cap.read_with_pts(timeout_s=self.live_stall_timeout_s)
                 else:
                     ok, frame = cap.read()
                     raw_pts_ms = cap.get(cv2.CAP_PROP_POS_MSEC) if (ok and frame is not None) else float("nan")
                 if not ok or frame is None:
                     # 仅实时流在断流后触发有界重连；本地视频文件遇 EOF 或坏帧直接结束。
-                    if is_live_stream and self.live_reconnect_attempts > 0:
+                    if is_live_stream and self.live_reconnect_attempts != 0:
                         live_dropped_frames += _safe_dropped_frames(cap_holder[0])
                         reconnected, frame_re = self._reconnect_live_capture(
                             cap_holder, capture_arg, src_label, width, height
@@ -1347,7 +1389,15 @@ class ConflictPerceptionPipeline:
                 if frame_max_speed > max_observed_speed_kmh:
                     max_observed_speed_kmh = frame_max_speed
 
-                if frame_callback is not None:
+                if publisher is not None:
+                    # 只投递最新帧，渲染/编码/推送慢时旧帧被覆盖，绝不积压成延迟。
+                    keep_publishing = publisher.submit(frame_idx, timestamp_s, render_frame)
+                    t_publish_end = time.perf_counter()
+                    if not keep_publishing:
+                        frame_idx += 1
+                        loop_state = "stopped"
+                        break
+                elif frame_callback is not None:
                     keep_going = frame_callback(frame_idx, timestamp_s, render_frame)
                     t_publish_end = time.perf_counter()
                     if keep_going is False:
@@ -1409,6 +1459,18 @@ class ConflictPerceptionPipeline:
             loop_error = f"{type(exc).__name__}: {exc}"
             raise
         finally:
+            # 先停发布线程并等最后一帧发完，避免收尾帧丢失、也避免回调继续访问即将关闭的句柄。
+            if publisher is not None:
+                try:
+                    publisher.close(timeout_s=5.0)
+                except Exception:
+                    pass
+                publisher_stats = publisher.stats()
+                publish_dropped = publisher.dropped
+                # 排空后才知道回调是否要求停止：主循环可能同时读到 EOF 或撞上 max_frames，
+                # 此时应以"主动停止"上报，否则前端会把主动停止误判为异常结束。
+                if publisher.stop_requested and loop_state in ("eof", "max_frames"):
+                    loop_state = "stopped"
             # 必须在 resources.close() 关闭文件句柄前刷出仍在冷却/存续中的事件，
             # 确保中途异常或 Ctrl+C 中断时已确认告警事件同样完整落盘。
             try:
@@ -1456,6 +1518,10 @@ class ConflictPerceptionPipeline:
             if close_exc is not None and not main_loop_failed:
                 raise close_exc
 
+        # 发布回调里的异常在子线程中抛出，若主循环本身正常结束则在此重抛，避免静默丢错。
+        if publisher is not None and publisher.error is not None:
+            raise publisher.error
+
         elapsed = max(0.0, time.perf_counter() - t_start)
         proc_fps = frame_idx / elapsed if elapsed > 0 else 0
 
@@ -1487,6 +1553,9 @@ class ConflictPerceptionPipeline:
             "live_reconnect_count": live_reconnect_count,
             "live_dropped_frames": live_dropped_frames,
             "video_recorded": resolved_record,
+            "publish_async": publish_async,
+            "publish_dropped": publish_dropped,
+            "publisher": publisher_stats,
             "latency_ms": latency_summary(latency_samples),
         }
 

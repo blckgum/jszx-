@@ -510,10 +510,13 @@ class TestSchemaVruAndEventCompatibility(unittest.TestCase):
         })
         validate_configuration(cfg)
 
+        # -1 = 无限重连（现场默认值），必须被 schema 接受。
+        validate_configuration({**_base_configuration(), "live_reconnect_attempts": -1})
+
         for bad_cfg in (
             {"include_cyclist_vru": 1},
             {"include_cyclist_vru": "true"},
-            {"live_reconnect_attempts": -1},
+            {"live_reconnect_attempts": -2},
             {"live_reconnect_attempts": True},
             {"live_reconnect_attempts": 1.5},
             {"live_reconnect_delay_s": -0.1},
