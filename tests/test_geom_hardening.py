@@ -157,8 +157,8 @@ class TestVisualizationHardening(unittest.TestCase):
 
         frame = np.zeros((720, 1280, 3), dtype=np.uint8)
         self.viz.draw_calibrated_ground_zone(frame)
-        # 停车区轮廓色 (180, 180, 80) 必须在画面左侧区域出现
-        self.assertTrue(np.any(frame[:, :400, 0] == 180))
+        # 停车区轮廓色（v3 中性灰）必须在画面左侧区域出现
+        self.assertTrue(np.any(frame[:, :400, 0] == self.viz.COLOR_ZONE[0]))
 
         # 含近地平线溢出顶点（ground_to_pixel_checked 返回 None）时安全跳过不抛 OverflowError
         self.calibrator.parking_zones = [[(1.0, 10.0), (3.0, 28.33333), (4.0, 10.0)]]
@@ -235,8 +235,11 @@ class TestVisualizationHardening(unittest.TestCase):
             ttc_seconds=None, conflict_ground_xy=None,
         )
         self.viz.draw_speed_badge(frame, (20, 40, 120, 140), reading, conflict)
-        # 框边界像素应使用 COLOR_SPEEDING=(0, 215, 255) 而非 COLOR_SAFE=(50, 205, 50)
-        self.assertEqual(tuple(int(c) for c in frame[140, 60]), self.viz.COLOR_SPEEDING)
+        # v3：徽章本体是近黑底 + 1px 风险色边 + 左侧 2px 实心色条，
+        # 因此按"画面里存在精确的 COLOR_SPEEDING 像素"判定，而不是采样某个边界像素。
+        speeding_hits = np.all(frame == np.array(self.viz.COLOR_SPEEDING, dtype=np.uint8), axis=2)
+        self.assertTrue(np.any(speeding_hits))
+        self.assertFalse(np.any(np.all(frame == np.array(self.viz.COLOR_SAFE, dtype=np.uint8), axis=2)))
 
     def test_hud_banner_prefers_confirmed_and_smallest_ttc(self):
         def mk(veh_id, ped_id, level, ttc):

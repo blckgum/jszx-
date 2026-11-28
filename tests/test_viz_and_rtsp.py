@@ -670,11 +670,15 @@ class TestPipelineObbAndRtspReconnect(unittest.TestCase):
         ):
             viz.draw_frame(frame, [t1, t2], [r1, r2], [c_crit])
 
-        # L3 badge text uses high-contrast white (255, 255, 255) and stays inside narrow frame width
-        badge_calls = [c for c in calls if c[0].startswith("ID:")]
+        # v3 设计语言：徽章标签形如 "V-001  14.4 KM/H  L3?"（类别前缀 + 三位编号），
+        # 文字用墨色 COLOR_INK 保证在近黑徽章底上可读，且整枚徽章不出画幅。
+        badge_calls = [c for c in calls if " KM/H" in c[0]]
         self.assertEqual(len(badge_calls), 2)
-        self.assertEqual(badge_calls[0][3], (255, 255, 255))
-        badge_rects = [r for r in rects if r[0] >= 2]
+        self.assertTrue(badge_calls[0][0].startswith("V-"), badge_calls[0][0])
+        self.assertTrue(badge_calls[1][0].startswith("P-"), badge_calls[1][0])
+        self.assertEqual(badge_calls[0][3], viz.COLOR_INK)
+        # 徽章底是厚度 -1 的实心矩形；左侧 2px 风险色条也走同一分支，按宽度过滤掉。
+        badge_rects = [r for r in rects if r[0] >= 2 and r[2] - r[0] > 4]
         self.assertEqual(len(badge_rects), 2)
         for rx1, ry1, rx2, ry2 in badge_rects:
             self.assertGreaterEqual(rx1, 2)

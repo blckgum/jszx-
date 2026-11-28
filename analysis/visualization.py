@@ -83,14 +83,55 @@ def _format_ssm_summary(conflict: Optional[ConflictAssessment]) -> str:
 
 
 def trajectory_color(conflict: Optional[ConflictAssessment]) -> Tuple[int, int, int]:
-    """按冲突等级给预测轨迹配色：L3 红 / L2 橙 / 其他绿 (BGR)"""
+    """按冲突等级给预测轨迹配色：L3 红 / L2 橙 / 无冲突为中性灰 (BGR)。
+
+    v3 设计语言里颜色只承载风险语义，正常与超速都不着色，
+    画面上的"彩色"因此只出现在真正需要被看见的地方。
+    """
     if conflict is None:
-        return (0, 255, 0)
+        return (118, 125, 128)
     if conflict.risk_level == RiskLevel.LEVEL_3_CRITICAL:
-        return (0, 0, 255)
+        return (90, 97, 240)
     if conflict.risk_level == RiskLevel.LEVEL_2_CAUTION:
-        return (0, 140, 255)
-    return (0, 255, 0)
+        return (59, 147, 232)
+    return (118, 125, 128)
+
+
+def _track_prefix(category: str) -> str:
+    """按类别给出编号前缀，与前端表格 V-021 / P-088 的写法保持一致。"""
+    kind = (category or "").lower()
+    if kind in ("pedestrian", "person"):
+        return "P"
+    if kind in ("bicycle", "cyclist", "motorcycle"):
+        return "B"
+    if kind in ("vehicle", "car", "truck", "bus"):
+        return "V"
+    return "T"
+
+
+def _dashed_line(
+    frame: np.ndarray,
+    start: Tuple[int, int],
+    end: Tuple[int, int],
+    color: Tuple[int, int, int],
+    thickness: int = 1,
+    dash: int = 12,
+    gap: int = 10,
+) -> None:
+    """在两点之间画虚线：按段推进，避免整条实线在画面里过重。"""
+    x1, y1 = start
+    x2, y2 = end
+    length = float(np.hypot(x2 - x1, y2 - y1))
+    if length < 1.0:
+        return
+    ux, uy = (x2 - x1) / length, (y2 - y1) / length
+    position = 0.0
+    while position < length:
+        segment_end = min(position + dash, length)
+        ax, ay = int(x1 + ux * position), int(y1 + uy * position)
+        bx, by = int(x1 + ux * segment_end), int(y1 + uy * segment_end)
+        cv2.line(frame, (ax, ay), (bx, by), color, thickness, cv2.LINE_AA)
+        position = segment_end + gap
 
 
 class EnhancedConflictVisualizer:
@@ -101,12 +142,16 @@ class EnhancedConflictVisualizer:
         self.speed_limit_kmh = speed_limit_kmh
         self._frame_badge_rects: Optional[List[Tuple[int, int, int, int]]] = None
 
-        # 调色板定义 (BGR 格式)
-        self.COLOR_SAFE = (50, 205, 50)       # 绿色 (正常)
-        self.COLOR_SPEEDING = (0, 215, 255)   # 黄色 (超速)
-        self.COLOR_CAUTION = (0, 140, 255)    # 橙色 (注意)
-        self.COLOR_CRITICAL = (0, 0, 255)     # 红色 (紧急碰撞)
-        self.COLOR_ZONE = (255, 191, 0)       # 天蓝/深黄色 (标定区域)
+        # 调色板定义 (BGR 格式)，与 docs/design/design-tokens.json 深色主题对齐：
+        # 中性灰承载"正常"，风险四级用低饱和琥珀→橙→红，标定区退回中性灰。
+        self.COLOR_SAFE = (118, 125, 128)     # 中性灰  #767d80 (正常)
+        self.COLOR_SPEEDING = (74, 180, 217)  # 琥珀    #d9b44a (L1 超速)
+        self.COLOR_CAUTION = (59, 147, 232)   # 橙      #e8933b (L2 注意)
+        self.COLOR_CRITICAL = (90, 97, 240)   # 红      #f0615a (L3 临界)
+        self.COLOR_ZONE = (107, 104, 95)      # 中性灰  #5f686b (标定区)
+        self.COLOR_INK = (234, 239, 236)      # 主文字  #ecefea
+        self.COLOR_SCRIM = (12, 12, 11)       # 压暗底  #0b0c0c
+        self.COLOR_BADGE = (23, 21, 19)       # 徽章底  #131517
 
     def _project_ground_point(self, x: float, y: float) -> Optional[Tuple[int, int]]:
         """优先调用 ground_to_pixel_checked 投射地面点，缺失时安全回退 ground_to_pixel。"""
@@ -191,9 +236,9 @@ class EnhancedConflictVisualizer:
         pts = self._resolve_ground_zone_polygon()
         if pts is not None and len(pts) >= 3:
             overlay = frame.copy()
-            cv2.fillPoly(overlay, [pts], (240, 180, 0))
+            cv2.fillPoly(overlay, [pts], self.COLOR_ZONE)
             cv2.addWeighted(overlay, alpha, frame, 1.0 - alpha, 0, frame)
-            cv2.polylines(frame, [pts], isClosed=True, color=(0, 220, 255), thickness=2)
+            cv2.polylines(frame, [pts], isClosed=True, color=self.COLOR_ZONE, thickness=1)
 
         for zone in getattr(self.calibrator, "parking_zones", ()):
             # 只要停车区在相机前方且未近地平线溢出就照常绘制（允许局部越过左/上画幅边界）；
@@ -202,12 +247,12 @@ class EnhancedConflictVisualizer:
             if any(pt is None for pt in px_pts):
                 continue
             arr = np.array(px_pts, dtype=np.int32)
-            cv2.polylines(frame, [arr], isClosed=True, color=(180, 180, 80), thickness=2)
+            cv2.polylines(frame, [arr], isClosed=True, color=self.COLOR_ZONE, thickness=1)
             label_x = max(0, min(frame.shape[1] - 60, px_pts[0][0]))
             label_y = max(16, min(frame.shape[0] - 4, px_pts[0][1] - 4))
             cv2.putText(
                 frame, "PARKING", (label_x, label_y),
-                cv2.FONT_HERSHEY_SIMPLEX, 0.45, (180, 180, 80), 1, cv2.LINE_AA,
+                cv2.FONT_HERSHEY_SIMPLEX, 0.45, self.COLOR_ZONE, 1, cv2.LINE_AA,
             )
 
     def draw_future_trajectory(
@@ -347,24 +392,23 @@ class EnhancedConflictVisualizer:
         vru_kind = _conflict_target_vru_kind(conflict)
         # 确认与未确认告警视觉语义区分：已确认 "!"+E#n，未确认瞬时量 "?"
         mark = "!" if event_id is not None else "?"
+        prefix = _track_prefix(reading.category)
+        base = f"{prefix}-{int(reading.track_id):03d}  {reading.speed_kmh:.1f} KM/H"
         if conflict and conflict.risk_level == RiskLevel.LEVEL_3_CRITICAL:
             color = self.COLOR_CRITICAL
-            text_color = (255, 255, 255)
-            label = f"ID:{reading.track_id} {reading.category.upper()} | {reading.speed_kmh:.1f} km/h [COLLISION ALERT{mark}]"
+            label = f"{base}  L3{mark}"
         elif conflict and conflict.risk_level == RiskLevel.LEVEL_2_CAUTION:
             color = self.COLOR_CAUTION
-            text_color = (15, 15, 16)
-            label = f"ID:{reading.track_id} | {reading.speed_kmh:.1f} km/h [CAUTION{mark}]"
+            label = f"{base}  L2{mark}"
         elif reading.is_speeding or (
             conflict is not None and conflict.risk_level == RiskLevel.LEVEL_1_SPEEDING
         ):
             color = self.COLOR_SPEEDING
-            text_color = (15, 15, 16)
-            label = f"ID:{reading.track_id} | {reading.speed_kmh:.1f} km/h [SPEEDING{mark}]"
+            label = f"{base}  L1{mark}"
         else:
             color = self.COLOR_SAFE
-            text_color = (15, 15, 16)
-            label = f"ID:{reading.track_id} | {reading.speed_kmh:.1f} km/h"
+            label = base
+        text_color = self.COLOR_INK
 
         # 涉及非行人弱势交通参与者（如骑行者）时标注 [VRU]。
         if vru_kind is not None:
@@ -374,7 +418,9 @@ class EnhancedConflictVisualizer:
         if event_id is not None:
             label += f" E#{event_id}"
 
-        cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)
+        # 检测框：先描 3px 近黑做衬底，再描 1px 风险色，保证任何背景上都读得清
+        cv2.rectangle(frame, (x1, y1), (x2, y2), self.COLOR_SCRIM, 2, cv2.LINE_AA)
+        cv2.rectangle(frame, (x1, y1), (x2, y2), color, 1, cv2.LINE_AA)
 
         # 绘制文本背景（约束在画幅内部并避让同帧已放置徽章）
         fh, fw = frame.shape[:2]
@@ -408,11 +454,13 @@ class EnhancedConflictVisualizer:
                     break
             active_rects.append((bx1, by2 - box_h, bx1 + box_w, by2))
 
-        cv2.rectangle(frame, (bx1, by2 - box_h), (bx1 + box_w, by2), color, -1)
+        cv2.rectangle(frame, (bx1, by2 - box_h), (bx1 + box_w, by2), self.COLOR_BADGE, -1)
+        cv2.rectangle(frame, (bx1, by2 - box_h), (bx1 + box_w, by2), color, 1, cv2.LINE_AA)
+        cv2.rectangle(frame, (bx1, by2 - box_h), (bx1 + 2, by2), color, -1)
         cv2.putText(
             frame,
             label,
-            (bx1 + 3, by2 - 4),
+            (bx1 + 5, by2 - 4),
             cv2.FONT_HERSHEY_SIMPLEX,
             0.5,
             text_color,
@@ -467,21 +515,21 @@ class EnhancedConflictVisualizer:
         overlay = frame.copy()
 
         if max_level == RiskLevel.LEVEL_3_CRITICAL:
-            bg_color = (0, 0, 180)
+            bg_color = self.COLOR_CRITICAL
             ttc_str = f"{primary_conflict.ttc_seconds:.1f}s" if primary_conflict.ttc_seconds is not None else "N/A"
-            banner_text = f"CRITICAL CONFLICT ALERT: Veh #{primary_conflict.veh_track_id} <-> {target_desc} | TTC: {ttc_str} | BRAKE NOW!"
+            banner_text = f"CRITICAL CONFLICT ALERT  Veh #{primary_conflict.veh_track_id} <-> {target_desc}  TTC: {ttc_str}  BRAKE NOW!"
         elif max_level == RiskLevel.LEVEL_2_CAUTION:
-            bg_color = (0, 120, 220)
+            bg_color = self.COLOR_CAUTION
             ttc_str = f"{primary_conflict.ttc_seconds:.1f}s" if primary_conflict.ttc_seconds is not None else "N/A"
-            banner_text = f"CAUTION: Trajectory Convergence (Veh #{primary_conflict.veh_track_id} <-> {target_desc} | TTC: {ttc_str})"
+            banner_text = f"CAUTION  Trajectory convergence  Veh #{primary_conflict.veh_track_id} <-> {target_desc}  TTC: {ttc_str}"
         elif max_level == RiskLevel.LEVEL_1_SPEEDING:
-            bg_color = (0, 180, 210)
-            banner_text = f"SPEED LIMIT WARNING: Veh #{primary_conflict.veh_track_id} @ {primary_conflict.veh_speed_kmh:.1f} km/h (Limit: {self.speed_limit_kmh:g} km/h)"
+            bg_color = self.COLOR_SPEEDING
+            banner_text = f"SPEED LIMIT WARNING  Veh #{primary_conflict.veh_track_id} @ {primary_conflict.veh_speed_kmh:.1f} km/h  limit {self.speed_limit_kmh:g}"
             if vru_kind is not None:
                 banner_text += " [VRU]"
         else:
-            bg_color = (40, 140, 40)
-            banner_text = f"CAMPUS ROAD TRAFFIC MONITOR: Normal Flow | Speed Limit: {self.speed_limit_kmh:g} km/h | Safe"
+            bg_color = self.COLOR_SAFE
+            banner_text = f"CAMPUS ROAD TRAFFIC  normal flow  limit {self.speed_limit_kmh:g} km/h  safe"
 
         # 区分已通过确认帧数的 confirmed 事件与仍可能被去抖过滤的瞬时帧：
         # 下游声光/GPIO/网络通知应只消费 confirmed（events.jsonl），
@@ -493,8 +541,10 @@ class EnhancedConflictVisualizer:
             prefix = f"[EVT#{eid} CONFIRMED] " if eid is not None else "[PROVISIONAL] "
             banner_text = prefix + banner_text
 
-        cv2.rectangle(overlay, (0, 0), (w, min(h, banner_h)), bg_color, -1)
-        cv2.addWeighted(overlay, 0.85, frame, 0.15, 0, frame)
+        # 看板本体：近黑压暗条（不再是整块高饱和色），风险只由底部 2px 线表达
+        cv2.rectangle(overlay, (0, 0), (w, min(h, banner_h)), self.COLOR_SCRIM, -1)
+        cv2.addWeighted(overlay, 0.78, frame, 0.22, 0, frame)
+        cv2.line(frame, (0, min(h - 1, banner_h)), (w, min(h - 1, banner_h)), bg_color, 2, cv2.LINE_AA)
         max_text_w = max(80, w - 32)
         font_scale = 0.65
         while font_scale > 0.36:
@@ -513,7 +563,7 @@ class EnhancedConflictVisualizer:
             (16, main_y),
             cv2.FONT_HERSHEY_SIMPLEX,
             font_scale,
-            (255, 255, 255),
+            self.COLOR_INK,
             thickness,
             cv2.LINE_AA,
         )
@@ -524,7 +574,7 @@ class EnhancedConflictVisualizer:
                 (16, 58),
                 cv2.FONT_HERSHEY_SIMPLEX,
                 0.55,
-                (230, 245, 255),
+                (166, 172, 174),
                 1,
                 cv2.LINE_AA,
             )
@@ -551,9 +601,9 @@ class EnhancedConflictVisualizer:
             else self.COLOR_CAUTION
         )
 
-        # 连虚线
+        # 连线：1px 虚线感由分段绘制模拟
         if veh_pt is not None and ped_pt is not None:
-            cv2.line(frame, veh_pt, ped_pt, color, 2, cv2.LINE_AA)
+            _dashed_line(frame, veh_pt, ped_pt, color, 1, dash=12, gap=10)
 
         # 预测交点投射到图像并画警示光圈
         if conflict.conflict_ground_xy:
@@ -565,8 +615,9 @@ class EnhancedConflictVisualizer:
                 and 0 <= conflict_pt[1] < frame.shape[0]
             ):
                 cu, cv_pt = conflict_pt
-                cv2.circle(frame, (cu, cv_pt), 14, color, 2, cv2.LINE_AA)
-                cv2.circle(frame, (cu, cv_pt), 4, color, -1)
+                cv2.circle(frame, (cu, cv_pt), 13, self.COLOR_SCRIM, 3, cv2.LINE_AA)
+                cv2.circle(frame, (cu, cv_pt), 13, color, 1, cv2.LINE_AA)
+                cv2.circle(frame, (cu, cv_pt), 3, color, -1, cv2.LINE_AA)
                 ttc_label = (
                     f"TTC {conflict.ttc_seconds:.1f}s"
                     if conflict.ttc_seconds is not None
