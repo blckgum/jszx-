@@ -1,0 +1,708 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>CampusMotion Console · 实时主控</title>
+<script>
+  (function () {
+    var q = new URLSearchParams(location.search);
+    var t = q.get("theme");
+    if (!t) { try { t = localStorage.getItem("cm-theme"); } catch (e) {} }
+    if (t !== "light" && t !== "dark") t = "dark";
+    var r = document.documentElement;
+    r.dataset.theme = t;
+    if (q.get("static") === "1") r.classList.add("is-static");
+  })();
+</script>
+<link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+<div class="app">
+
+  <!-- ============ Rail ============ -->
+  <aside class="rail" aria-label="主导航">
+    <div class="rail-brand" title="CampusMotion">
+      <svg class="brand-mark" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+        <path d="M12 2v20M2 12h20" stroke="currentColor" stroke-width="1" opacity=".55"/>
+        <circle cx="12" cy="12" r="6.5" stroke="currentColor" stroke-width="1.5"/>
+        <circle cx="12" cy="12" r="2" fill="currentColor"/>
+        <path class="accent" d="M12 3.5v3M12 17.5v3M3.5 12h3M17.5 12h3" stroke="currentColor" stroke-width="1.5"/>
+      </svg>
+    </div>
+
+    <nav class="rail-nav">
+      <button class="rail-item is-active" data-screen="live" aria-current="page">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.25" aria-hidden="true">
+          <path d="M12 3v3M12 18v3M3 12h3M18 12h3"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/>
+        </svg><span>总控</span>
+      </button>
+      <button class="rail-item" data-screen="events">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.25" aria-hidden="true">
+          <path d="M12 4 3.5 19h17L12 4Z"/><path d="M12 9.5v4.2"/><path d="M12 16.6v.4"/>
+        </svg><span>事件</span>
+      </button>
+      <button class="rail-item" data-screen="tracks">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.25" aria-hidden="true">
+          <path d="M4 19c4-1 4-6 8-7s5-4 8-4"/><circle cx="4" cy="19" r="1.6"/><circle cx="20" cy="8" r="1.6"/><path d="M7 5h5v5H7z"/>
+        </svg><span>轨迹</span>
+      </button>
+      <button class="rail-item" data-screen="calib">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.25" aria-hidden="true">
+          <path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/><path d="M8 12h8M12 8v8" opacity=".5"/>
+        </svg><span>标定</span>
+      </button>
+      <button class="rail-item" data-screen="analysis">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.25" aria-hidden="true">
+          <path d="M4 20V4"/><path d="M4 20h16"/><path d="M8 16v-4M12 16V8M16 16v-6M20 16v-9"/>
+        </svg><span>实验</span>
+      </button>
+      <button class="rail-item" data-screen="observatory">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.25" aria-hidden="true">
+          <path d="M3 5h18v14H3z"/><path d="m7 10 2.5 2L7 14M12.5 14H17"/>
+        </svg><span>观测</span>
+      </button>
+    </nav>
+
+    <div class="rail-foot">
+      <button class="rail-item" id="theme-toggle" title="切换明暗主题" style="height:48px">
+        <svg id="theme-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.25" aria-hidden="true">
+          <path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5Z"/>
+        </svg><span>主题</span>
+      </button>
+      <div class="rail-status">
+        <span class="sq ok"></span>
+        <span>SVC · OK</span>
+      </div>
+    </div>
+  </aside>
+
+  <div class="workspace">
+
+    <!-- ============ Top bar ============ -->
+    <header class="topbar">
+      <div class="station">
+        <span class="station-label">Station</span>
+        <span class="station-name">北门 · 斑马线 N-02</span>
+        <svg class="station-caret" width="10" height="10" viewBox="0 0 10 10" aria-hidden="true"><path d="m2 4 3 3 3-3" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>
+        <span class="station-meta">CAM-02 · H 6.0×15.0 m · LIMIT 30</span>
+      </div>
+
+      <button class="cmd" type="button" aria-label="搜索">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6"/><path d="m15 15 5 5"/></svg>
+        <span>搜索目标 / 事件 / 运行记录</span>
+        <kbd>⌘K</kbd>
+      </button>
+
+      <div class="tb-right">
+        <div class="live-pill" aria-label="实时状态">
+          <span class="sq live"></span>LIVE
+          <time id="clock" class="mono">21:30:41</time>
+        </div>
+        <button class="icon-btn" id="theme-toggle-top" title="切换明暗主题" aria-label="切换明暗主题">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.25" aria-hidden="true"><circle cx="12" cy="12" r="4.5"/><path d="M12 2v2.5M12 19.5V22M2 12h2.5M19.5 12H22M5 5l1.8 1.8M17.2 17.2 19 19M19 5l-1.8 1.8M6.8 17.2 5 19"/></svg>
+        </button>
+        <div class="operator"><span>值班</span><strong>王工</strong></div>
+      </div>
+    </header>
+
+    <main class="main">
+
+      <!-- ================= LIVE ================= -->
+      <section class="screen" data-screen="live">
+        <div class="kpi-row">
+          <article class="metric">
+            <div class="metric-label"><span class="zh">在途目标</span><span>ACTIVE TRACKS</span></div>
+            <div class="metric-body">
+              <div class="metric-value">14<span class="metric-unit">台</span></div>
+              <svg class="spark" viewBox="0 0 74 30" preserveAspectRatio="none" aria-hidden="true"><line x1="0" y1="24" x2="74" y2="24"/><path class="fill" d="M0 22 8 18 16 21 24 14 32 16 40 10 48 12 56 8 64 11 74 6V30H0Z"/><path class="line" d="M0 22 8 18 16 21 24 14 32 16 40 10 48 12 56 8 64 11 74 6"/></svg>
+            </div>
+            <div class="metric-foot"><span>车辆 8</span><span>·</span><span>行人/骑行 6</span></div>
+          </article>
+
+          <article class="metric">
+            <div class="metric-label"><span class="zh">最大车速</span><span>PEAK SPEED</span></div>
+            <div class="metric-body">
+              <div class="metric-value">41.6<span class="metric-unit">km/h</span></div>
+              <svg class="spark" viewBox="0 0 74 30" preserveAspectRatio="none" aria-hidden="true"><line x1="0" y1="24" x2="74" y2="24"/><path class="fill" d="M0 20 8 22 16 16 24 18 32 12 40 14 48 8 56 10 64 5 74 3V30H0Z"/><path class="line hot" d="M0 20 8 22 16 16 24 18 32 12 40 14 48 8 56 10 64 5 74 3"/></svg>
+            </div>
+            <div class="metric-foot"><span class="up">▲ 38.7%</span><span>超限 · V-021</span></div>
+          </article>
+
+          <article class="metric">
+            <div class="metric-label"><span class="zh">最小 TTC</span><span>MIN TIME-TO-COLLISION</span></div>
+            <div class="metric-body">
+              <div class="metric-value" style="color:var(--r3)">1.4<span class="metric-unit">s</span></div>
+              <svg class="spark" viewBox="0 0 74 30" preserveAspectRatio="none" aria-hidden="true"><line x1="0" y1="24" x2="74" y2="24"/><path class="fill" d="M0 6 8 8 16 7 24 10 32 9 40 14 48 13 56 18 64 17 74 21V30H0Z"/><path class="line hot" d="M0 6 8 8 16 7 24 10 32 9 40 14 48 13 56 18 64 17 74 21"/></svg>
+            </div>
+            <div class="metric-foot"><span>临界 1.8 s</span><span>·</span><span>注意 3.5 s</span></div>
+          </article>
+
+          <article class="metric">
+            <div class="metric-label"><span class="zh">活跃事件</span><span>OPEN EVENTS</span></div>
+            <div class="metric-body">
+              <div class="metric-value">2<span class="metric-unit">/ 4</span></div>
+              <svg class="spark" viewBox="0 0 74 30" preserveAspectRatio="none" aria-hidden="true"><line x1="0" y1="24" x2="74" y2="24"/><path class="fill" d="M0 22 10 22 10 14 22 14 22 18 34 18 34 10 46 10 46 16 58 16 58 12 74 12V30H0Z"/><path class="line" d="M0 22H10V14H22V18H34V10H46V16H58V12H74"/></svg>
+            </div>
+            <div class="metric-foot"><span style="color:var(--r3)">L3 × 1</span><span>·</span><span style="color:var(--r2)">L2 × 1</span><span>·</span><span>近 1 h</span></div>
+          </article>
+
+          <article class="metric">
+            <div class="metric-label"><span class="zh">帧处理</span><span>PIPELINE LATENCY</span></div>
+            <div class="metric-body">
+              <div class="metric-value">12.8<span class="metric-unit">ms</span></div>
+              <svg class="spark" viewBox="0 0 74 30" preserveAspectRatio="none" aria-hidden="true"><line x1="0" y1="24" x2="74" y2="24"/><path class="fill" d="M0 16 8 15 16 17 24 14 32 16 40 13 48 15 56 14 64 16 74 15V30H0Z"/><path class="line" d="M0 16 8 15 16 17 24 14 32 16 40 13 48 15 56 14 64 16 74 15"/></svg>
+            </div>
+            <div class="metric-foot"><span class="ok">● 30 FPS</span><span>端到端 118 ms</span></div>
+          </article>
+        </div>
+
+        <div class="live-layout">
+          <div class="live-main">
+
+            <!-- Stage -->
+            <section class="panel stage-panel">
+              <header class="panel-head">
+                <div class="ph-left">
+                  <h2 class="panel-title">实时轨迹视口<span class="en">Live Trajectory Stage</span></h2>
+                  <span class="tag">CAM-02</span>
+                </div>
+                <div class="ph-right">
+                  <div class="algo-chips">
+                    <span class="tag">OBB-SSM</span>
+                    <span class="tag">CTRV</span>
+                  </div>
+                  <div class="seg" role="tablist" aria-label="视口图层">
+                    <button role="tab" class="is-active" data-view="tracks">轨迹</button>
+                    <button role="tab" data-view="predict">预测</button>
+                    <button role="tab" data-view="grid">网格</button>
+                  </div>
+                </div>
+              </header>
+
+              <div class="stage" id="stage">
+                <canvas id="stage-canvas" aria-label="实时轨迹视口：车辆与行人轨迹、预测路径、冲突走廊"></canvas>
+
+                <div class="stage-meta">
+                  <div class="row"><b>CAM-02</b><span>1920×1080</span><span>30 FPS</span></div>
+                  <div class="row"><span>PLAN</span><b>26.5 × 9.8 M</b><span>1:100</span></div>
+                  <div class="row"><span>FRAME</span><b id="frame-no">001284</b><span id="frame-ts">21:30:41.233</span></div>
+                </div>
+
+                <div class="stage-topright">
+                  <span class="stage-chip"><span class="sq live"></span>INFER 12.8 MS</span>
+                  <span class="stage-chip">YOLOv8n · BYTETRACK</span>
+                </div>
+
+              </div>
+
+              <footer class="pipeline" aria-label="处理管线耗时">
+                <div class="pipe"><div class="pipe-name"><span>检测</span><span class="pipe-ms">7.9</span></div><i class="pipe-bar" style="width:62%"></i></div>
+                <div class="pipe"><div class="pipe-name"><span>跟踪</span><span class="pipe-ms">1.3</span></div><i class="pipe-bar" style="width:20%"></i></div>
+                <div class="pipe"><div class="pipe-name"><span>缝合</span><span class="pipe-ms">0.2</span></div><i class="pipe-bar" style="width:8%"></i></div>
+                <div class="pipe"><div class="pipe-name"><span>标定</span><span class="pipe-ms">0.1</span></div><i class="pipe-bar" style="width:5%"></i></div>
+                <div class="pipe"><div class="pipe-name"><span>测速</span><span class="pipe-ms">0.3</span></div><i class="pipe-bar" style="width:9%"></i></div>
+                <div class="pipe hot"><div class="pipe-name"><span>冲突</span><span class="pipe-ms">0.4</span></div><i class="pipe-bar" style="width:11%"></i></div>
+                <div class="pipe"><div class="pipe-name"><span>去抖</span><span class="pipe-ms">0.1</span></div><i class="pipe-bar" style="width:5%"></i></div>
+                <div class="pipe"><div class="pipe-name"><span>渲染</span><span class="pipe-ms">2.5</span></div><i class="pipe-bar" style="width:28%"></i></div>
+              </footer>
+            </section>
+
+            <!-- Bottom row -->
+            <div class="bottom-row">
+              <section class="panel">
+                <header class="panel-head">
+                  <div class="ph-left">
+                    <h2 class="panel-title">活动目标<span class="en">Active Tracks</span></h2>
+                    <span class="tag">8 / 14</span>
+                  </div>
+                  <div class="ph-right">
+                    <span class="mono" style="font-size:9px;letter-spacing:.08em;color:var(--ink-3)">SORT · RISK</span>
+                    <button class="btn ghost" type="button">筛选</button>
+                  </div>
+                </header>
+                <div class="panel-body table-wrap">
+                  <table class="grid">
+                    <thead>
+                      <tr>
+                        <th>目标</th><th>类别</th><th class="num">速度 km/h</th><th class="num">TTC s</th><th>风险</th><th>置信度</th><th class="num">轨迹</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr class="risk-row is-selected">
+                        <td class="id">V-021</td><td class="cls">轿车</td><td class="num metric-cell">41.6</td><td class="num metric-cell">1.4</td>
+                        <td><span class="risk-badge" data-risk="3"><span class="lvl">L3</span>临界</span></td>
+                        <td><span class="conf-bar"><i style="--v:96%"></i>0.96</span></td>
+                        <td class="num metric-cell">284</td>
+                      </tr>
+                      <tr class="risk-row">
+                        <td class="id">P-088</td><td class="cls">行人</td><td class="num metric-cell">4.7</td><td class="num metric-cell">1.4</td>
+                        <td><span class="risk-badge" data-risk="3"><span class="lvl">L3</span>临界</span></td>
+                        <td><span class="conf-bar"><i style="--v:92%"></i>0.92</span></td>
+                        <td class="num metric-cell">171</td>
+                      </tr>
+                      <tr>
+                        <td class="id">V-034</td><td class="cls">轿车</td><td class="num metric-cell">22.1</td><td class="num metric-cell">3.2</td>
+                        <td><span class="risk-badge" data-risk="2"><span class="lvl">L2</span>注意</span></td>
+                        <td><span class="conf-bar"><i style="--v:94%"></i>0.94</span></td>
+                        <td class="num metric-cell">402</td>
+                      </tr>
+                      <tr>
+                        <td class="id">P-091</td><td class="cls">行人</td><td class="num metric-cell">2.9</td><td class="num metric-cell">3.2</td>
+                        <td><span class="risk-badge" data-risk="2"><span class="lvl">L2</span>注意</span></td>
+                        <td><span class="conf-bar"><i style="--v:88%"></i>0.88</span></td>
+                        <td class="num metric-cell">96</td>
+                      </tr>
+                      <tr>
+                        <td class="id">V-012</td><td class="cls">轿车</td><td class="num metric-cell">18.4</td><td class="num metric-cell">—</td>
+                        <td><span class="risk-badge" data-risk="0"><span class="lvl">L0</span>正常</span></td>
+                        <td><span class="conf-bar"><i style="--v:91%"></i>0.91</span></td>
+                        <td class="num metric-cell">618</td>
+                      </tr>
+                      <tr>
+                        <td class="id">B-002</td><td class="cls">自行车</td><td class="num metric-cell">14.2</td><td class="num metric-cell">—</td>
+                        <td><span class="risk-badge" data-risk="0"><span class="lvl">L0</span>正常</span></td>
+                        <td><span class="conf-bar"><i style="--v:87%"></i>0.87</span></td>
+                        <td class="num metric-cell">733</td>
+                      </tr>
+                      <tr>
+                        <td class="id">P-093</td><td class="cls">行人</td><td class="num metric-cell">1.2</td><td class="num metric-cell">—</td>
+                        <td><span class="risk-badge" data-risk="0"><span class="lvl">L0</span>正常</span></td>
+                        <td><span class="conf-bar"><i style="--v:83%"></i>0.83</span></td>
+                        <td class="num metric-cell">44</td>
+                      </tr>
+                      <tr>
+                        <td class="id">V-009</td><td class="cls">卡车</td><td class="num metric-cell">12.6</td><td class="num metric-cell">—</td>
+                        <td><span class="risk-badge" data-risk="0"><span class="lvl">L0</span>正常</span></td>
+                        <td><span class="conf-bar"><i style="--v:89%"></i>0.89</span></td>
+                        <td class="num metric-cell">521</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+
+              <section class="panel">
+                <header class="panel-head">
+                  <div class="ph-left">
+                    <h2 class="panel-title">事件时间轴<span class="en">60 s Window</span></h2>
+                  </div>
+                  <div class="ph-right">
+                    <div class="seg" role="tablist" aria-label="时间窗口">
+                      <button class="is-active" role="tab">60 s</button>
+                      <button role="tab">5 m</button>
+                    </div>
+                  </div>
+                </header>
+                <div class="panel-body">
+                  <div class="tl">
+                    <div class="tl-axis"><span>-60 s</span><span>-45</span><span>-30</span><span>-15</span><span>NOW</span></div>
+                    <div class="tl-lanes">
+                      <div class="tl-lane">
+                        <span class="tl-lane-label">VEH</span>
+                        <div class="tl-track">
+                          <div class="tl-block" data-risk="1" style="left:4%;width:22%">V-021 41.6</div>
+                          <div class="tl-block" data-risk="3" style="left:34%;width:26%">V-021 · L3</div>
+                          <div class="tl-block" data-risk="2" style="left:66%;width:30%">V-034 22.1</div>
+                        </div>
+                      </div>
+                      <div class="tl-lane">
+                        <span class="tl-lane-label">VRU</span>
+                        <div class="tl-track">
+                          <div class="tl-block" style="left:12%;width:30%">P-088 横穿</div>
+                          <div class="tl-block" data-risk="2" style="left:58%;width:24%">P-091 西侧</div>
+                        </div>
+                      </div>
+                      <div class="tl-lane">
+                        <span class="tl-lane-label">EVENT</span>
+                        <div class="tl-track">
+                          <div class="tl-block" data-risk="1" style="left:6%;width:14%">E-1038</div>
+                          <div class="tl-block" data-risk="2" style="left:40%;width:20%">E-1041</div>
+                          <div class="tl-block" data-risk="3" style="left:60%;width:34%">E-1042 确认</div>
+                        </div>
+                      </div>
+                    </div>
+                    <div class="tl-now" aria-hidden="true"></div>
+                  </div>
+                </div>
+              </section>
+            </div>
+          </div>
+
+          <!-- Right rail -->
+          <aside class="live-rail">
+            <section class="rail-panel">
+              <div class="section-head">
+                <h3>风险态势</h3>
+                <span class="meta">近 5 分钟 · 14 目标</span>
+              </div>
+              <div class="ladder">
+                <div class="ladder-row" data-risk="3">
+                  <span class="ladder-code"><i></i>L3</span><span class="ladder-name">临界</span>
+                  <span class="ladder-bar"><i style="--w:100%;--c:var(--r3)"></i></span><span class="ladder-count">1</span>
+                </div>
+                <div class="ladder-row" data-risk="2">
+                  <span class="ladder-code"><i></i>L2</span><span class="ladder-name">注意</span>
+                  <span class="ladder-bar"><i style="--w:70%;--c:var(--r2)"></i></span><span class="ladder-count">1</span>
+                </div>
+                <div class="ladder-row" data-risk="1">
+                  <span class="ladder-code"><i></i>L1</span><span class="ladder-name">超速</span>
+                  <span class="ladder-bar"><i style="--w:40%;--c:var(--r1)"></i></span><span class="ladder-count">2</span>
+                </div>
+                <div class="ladder-row" data-risk="0">
+                  <span class="ladder-code"><i></i>L0</span><span class="ladder-name">正常</span>
+                  <span class="ladder-bar"><i style="--w:22%;--c:var(--r0)"></i></span><span class="ladder-count">10</span>
+                </div>
+              </div>
+            </section>
+
+            <section class="rail-panel">
+              <div class="section-head">
+                <h3>活动事件</h3>
+                <span class="meta">2 OPEN</span>
+              </div>
+              <div>
+                <article class="event-card" data-risk="3">
+                  <div class="event-card-top">
+                    <span class="event-id">EVT-1042 · 21:30:12</span>
+                    <span class="risk-badge" data-risk="3"><span class="lvl">L3</span>临界</span>
+                  </div>
+                  <h4 class="event-title">车辆—行人轨迹冲突</h4>
+                  <p class="event-sub">V-021 × P-088 · 北门斑马线 · OBB-SSM</p>
+                  <div class="event-metrics">
+                    <div><span class="k">TTC</span><span class="v hot">1.4 s</span></div>
+                    <div><span class="k">MIN GAP</span><span class="v">2.1 m</span></div>
+                    <div><span class="k">DURATION</span><span class="v">8.4 s</span></div>
+                  </div>
+                  <div class="event-actions">
+                    <button class="btn primary" type="button">确认处置</button>
+                    <button class="btn" type="button">轨迹回放</button>
+                  </div>
+                </article>
+
+                <article class="event-card" data-risk="2">
+                  <div class="event-card-top">
+                    <span class="event-id">EVT-1041 · 21:30:26</span>
+                    <span class="risk-badge" data-risk="2"><span class="lvl">L2</span>注意</span>
+                  </div>
+                  <h4 class="event-title">轨迹汇聚预警</h4>
+                  <p class="event-sub">V-034 × P-091 · 西侧过街 · CVM</p>
+                  <div class="event-metrics">
+                    <div><span class="k">TTC</span><span class="v">3.2 s</span></div>
+                    <div><span class="k">MIN GAP</span><span class="v">5.4 m</span></div>
+                    <div><span class="k">DURATION</span><span class="v">3.1 s</span></div>
+                  </div>
+                  <div class="event-actions">
+                    <button class="btn" type="button">确认处置</button>
+                  </div>
+                </article>
+              </div>
+            </section>
+
+            <section class="rail-panel" style="display:flex;flex-direction:column;min-height:0">
+              <div class="section-head">
+                <h3>最新动态</h3>
+                <span class="meta">FEED</span>
+              </div>
+              <div class="feed" style="overflow:auto">
+                <div class="feed-row"><span class="feed-time">21:30:38</span><span class="feed-lvl" data-risk="1">L1</span><span class="feed-text">V-021 超速 41.6 km/h</span><span class="sq warn"></span></div>
+                <div class="feed-row"><span class="feed-time">21:30:26</span><span class="feed-lvl" data-risk="2">L2</span><span class="feed-text">事件 EVT-1041 已建立</span><span class="sq warn"></span></div>
+                <div class="feed-row"><span class="feed-time">21:29:54</span><span class="feed-lvl" data-risk="0">L0</span><span class="feed-text">EVT-1038 冷却结束</span><span class="sq idle"></span></div>
+                <div class="feed-row"><span class="feed-time">21:29:41</span><span class="feed-lvl">SYS</span><span class="feed-text">ID 缝合：V-021 恢复</span><span class="sq ok"></span></div>
+                <div class="feed-row"><span class="feed-time">21:29:12</span><span class="feed-lvl" data-risk="1">L1</span><span class="feed-text">V-034 超速 33.8 km/h</span><span class="sq warn"></span></div>
+                <div class="feed-row"><span class="feed-time">21:28:50</span><span class="feed-lvl">SYS</span><span class="feed-text">标定校验通过 RMSE 0.42 px</span><span class="sq ok"></span></div>
+              </div>
+            </section>
+
+            <section class="rail-panel">
+              <div class="section-head"><h3>系统脉搏</h3><span class="meta">RUNTIME</span></div>
+              <div class="pulse">
+                <div class="pulse-row"><span>处理延迟 P95</span><span class="v">14.9 ms</span></div>
+                <div class="pulse-bar"><i style="--w:38%"></i></div>
+                <div class="pulse-row"><span>GPU 占用</span><span class="v">41 %</span></div>
+                <div class="pulse-bar"><i style="--w:41%;background:var(--c1)"></i></div>
+                <div class="pulse-row"><span>队列 / 丢帧</span><span class="v">0 / 0</span></div>
+                <div class="pulse-bar"><i style="--w:2%"></i></div>
+              </div>
+            </section>
+          </aside>
+        </div>
+      </section>
+
+      <!-- ================= EVENTS ================= -->
+      <section class="screen" data-screen="events" hidden>
+        <div class="review">
+          <section class="panel review-list">
+            <header class="panel-head">
+              <div class="ph-left">
+                <h2 class="panel-title">事件复盘<span class="en">Event Review</span></h2>
+              </div>
+              <div class="ph-right"><span class="tag">近 24 h · 46</span></div>
+            </header>
+            <div class="panel-body">
+              <button class="event-item is-active" type="button">
+                <div class="event-item-top">
+                  <span class="risk-badge" data-risk="3"><span class="lvl">L3</span>临界</span>
+                  <span class="event-id">EVT-1042</span>
+                  <time>21:30:12</time>
+                </div>
+                <h4>车辆—行人轨迹冲突</h4>
+                <p>V-021 × P-088 · 北门斑马线 · 峰值 TTC 0.86 s</p>
+              </button>
+              <button class="event-item" type="button">
+                <div class="event-item-top">
+                  <span class="risk-badge" data-risk="2"><span class="lvl">L2</span>注意</span>
+                  <span class="event-id">EVT-1041</span>
+                  <time>21:30:26</time>
+                </div>
+                <h4>轨迹汇聚预警</h4>
+                <p>V-034 × P-091 · 西侧过街 · 峰值 TTC 2.94 s</p>
+              </button>
+              <button class="event-item" type="button">
+                <div class="event-item-top">
+                  <span class="risk-badge" data-risk="1"><span class="lvl">L1</span>超速</span>
+                  <span class="event-id">EVT-1038</span>
+                  <time>21:29:12</time>
+                </div>
+                <h4>限速超限</h4>
+                <p>V-021 · 41.6 km/h · 限速 30 km/h</p>
+              </button>
+              <button class="event-item" type="button">
+                <div class="event-item-top">
+                  <span class="risk-badge" data-risk="3"><span class="lvl">L3</span>临界</span>
+                  <span class="event-id">EVT-1027</span>
+                  <time>20:58:47</time>
+                </div>
+                <h4>车辆—行人轨迹冲突</h4>
+                <p>V-014 × P-072 · 图书馆东侧 · 峰值 TTC 1.02 s</p>
+              </button>
+              <button class="event-item" type="button">
+                <div class="event-item-top">
+                  <span class="risk-badge" data-risk="2"><span class="lvl">L2</span>注意</span>
+                  <span class="event-id">EVT-1024</span>
+                  <time>20:31:08</time>
+                </div>
+                <h4>轨迹汇聚预警</h4>
+                <p>B-006 × P-081 · 自行车道口 · 峰值 TTC 3.11 s</p>
+              </button>
+            </div>
+          </section>
+
+          <section class="review-detail">
+            <header class="detail-head">
+              <div class="detail-kicker">
+                <span>EVT-1042</span><span>·</span><span>2026-11-28 21:30:12.318</span><span>·</span><span>北门 · 斑马线 N-02</span>
+                <span class="risk-badge" data-risk="3" style="margin-left:auto"><span class="lvl">L3</span>临界</span>
+                <span class="tag accent">已确认</span>
+              </div>
+              <h2 class="detail-title">车辆—行人轨迹冲突</h2>
+              <p class="detail-sub">OBB-SSM · MTTC 0.86 s · DRAC 4.12 m/s² · PET 0.34 s · COLLISION PROB 0.41</p>
+            </header>
+
+            <div class="meta-grid">
+              <div class="meta-cell"><div class="k">Vehicle</div><div class="v">V-021 · 轿车</div></div>
+              <div class="meta-cell"><div class="k">VRU</div><div class="v">P-088 · 行人</div></div>
+              <div class="meta-cell"><div class="k">Peak TTC</div><div class="v" style="color:var(--r3)">0.86 s</div></div>
+              <div class="meta-cell"><div class="k">Min gap</div><div class="v">1.2 m</div></div>
+              <div class="meta-cell"><div class="k">Peak speed</div><div class="v">41.6 km/h</div></div>
+              <div class="meta-cell"><div class="k">Duration</div><div class="v">8.4 s · 252 f</div></div>
+              <div class="meta-cell"><div class="k">Confirm</div><div class="v">3 f · 100 ms</div></div>
+              <div class="meta-cell"><div class="k">End reason</div><div class="v">cooldown</div></div>
+            </div>
+
+            <div class="detail-body">
+              <div class="detail-grid">
+                <div>
+                  <div class="block-title"><span>最小 TTC 与安全阈值</span><span class="en">TTC / THRESHOLD</span></div>
+                  <div class="chart-box"><svg id="chart-ttc" viewBox="0 0 520 148" preserveAspectRatio="none" aria-label="TTC 随时间变化"></svg></div>
+                  <div class="chart-legend"><span><i style="background:var(--r3)"></i>TTC</span><span><i style="background:var(--ink-3)"></i>临界 1.8 s</span><span><i style="background:var(--ink-4)"></i>注意 3.5 s</span></div>
+                </div>
+                <div>
+                  <div class="block-title"><span>车速与间距</span><span class="en">SPEED / GAP</span></div>
+                  <div class="chart-box"><svg id="chart-speed" viewBox="0 0 520 148" preserveAspectRatio="none" aria-label="车速与间距随时间变化"></svg></div>
+                  <div class="chart-legend"><span><i style="background:var(--c1)"></i>车速 km/h</span><span><i style="background:var(--c2)"></i>间距 m</span></div>
+                </div>
+              </div>
+
+              <div>
+                <div class="block-title"><span>物理平面重构 · 冲突几何</span><span class="en">PLAN RECONSTRUCTION 1:200</span></div>
+                <div class="plan-box" style="height:320px"><canvas id="plan-canvas" aria-label="事件平面重构：两条轨迹与冲突点"></canvas></div>
+              </div>
+
+              <div class="detail-grid">
+                <div>
+                  <div class="block-title"><span>处置记录</span><span class="en">RESPONSE LOG</span></div>
+                  <div class="feed" style="border:1px solid var(--hairline)">
+                    <div class="feed-row"><span class="feed-time">21:30:26</span><span class="feed-lvl" data-risk="2">L2</span><span class="feed-text">规则引擎降级至 L2</span><span class="mono" style="font-size:9px;color:var(--ink-3)">AUTO</span></div>
+                    <div class="feed-row"><span class="feed-time">21:30:14</span><span class="feed-lvl" data-risk="3">L3</span><span class="feed-text">值班确认 · 现场巡查派发</span><span class="mono" style="font-size:9px;color:var(--ink-3)">王工</span></div>
+                    <div class="feed-row"><span class="feed-time">21:30:13</span><span class="feed-lvl">SYS</span><span class="feed-text">车端与路侧终端已推送</span><span class="mono" style="font-size:9px;color:var(--ink-3)">WS</span></div>
+                    <div class="feed-row"><span class="feed-time">21:30:12</span><span class="feed-lvl" data-risk="3">L3</span><span class="feed-text">事件建立 · 3 帧确认</span><span class="mono" style="font-size:9px;color:var(--ink-3)">ENGINE</span></div>
+                  </div>
+                </div>
+                <div>
+                  <div class="block-title"><span>关联产物</span><span class="en">ARTIFACTS</span></div>
+                  <div class="artifact-list">
+                    <button class="artifact" type="button"><span class="fname">annotated_conflict.mp4</span><span class="sz">48.1 MB</span></button>
+                    <button class="artifact" type="button"><span class="fname">conflicts.jsonl</span><span class="sz">2.4 MB</span></button>
+                    <button class="artifact" type="button"><span class="fname">events.jsonl</span><span class="sz">41 KB</span></button>
+                    <button class="artifact" type="button"><span class="fname">summary.json</span><span class="sz">3.2 KB</span></button>
+                  </div>
+                  <div style="display:flex;gap:8px;margin-top:12px">
+                    <button class="btn primary" type="button">导出复盘报告</button>
+                    <button class="btn" type="button">跳转视频帧</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+        </div>
+      </section>
+
+      <!-- ================= OBSERVATORY ================= -->
+      <section class="screen" data-screen="observatory" hidden>
+        <div class="obs">
+          <div class="obs-col">
+            <div class="meter-grid">
+              <div class="meter">
+                <div class="k">PIPELINE P95</div><div class="v">14.9<span>ms</span></div>
+                <div class="bar"><i style="--w:38%"></i></div>
+              </div>
+              <div class="meter">
+                <div class="k">END-TO-END</div><div class="v">118<span>ms</span></div>
+                <div class="bar"><i style="--w:24%"></i></div>
+              </div>
+              <div class="meter">
+                <div class="k">GPU UTIL</div><div class="v">41<span>%</span></div>
+                <div class="bar"><i style="--w:41%;background:var(--c1)"></i></div>
+              </div>
+              <div class="meter warn">
+                <div class="k">DROPPED FRAMES</div><div class="v">0<span>/ 18.2k</span></div>
+                <div class="bar"><i style="--w:2%"></i></div>
+              </div>
+            </div>
+
+            <section class="panel">
+              <header class="panel-head">
+                <div class="ph-left"><h2 class="panel-title">阶段耗时<span class="en">Stage Timings · ms/frame</span></h2></div>
+                <div class="ph-right"><span class="tag">GPU · RTX 5060 Ti</span></div>
+              </header>
+              <div class="panel-body">
+                <div class="stage-timings" id="stage-timings">
+                  <div class="stage-timing"><span>检测 YOLOv8n</span><span class="track"><i style="--w:100%"></i></span><span class="ms">7.90</span></div>
+                  <div class="stage-timing"><span>跟踪 ByteTrack</span><span class="track"><i style="--w:17%"></i></span><span class="ms">1.30</span></div>
+                  <div class="stage-timing"><span>缝合 Stitcher</span><span class="track"><i style="--w:3%"></i></span><span class="ms">0.20</span></div>
+                  <div class="stage-timing"><span>标定 Homography</span><span class="track"><i style="--w:2%"></i></span><span class="ms">0.10</span></div>
+                  <div class="stage-timing"><span>测速 CTRV</span><span class="track"><i style="--w:4%"></i></span><span class="ms">0.30</span></div>
+                  <div class="stage-timing"><span>冲突 OBB-SSM</span><span class="track"><i style="--w:6%"></i><i style="--w:6%;left:6%;background:var(--r3)"></i></span><span class="ms">0.40</span></div>
+                  <div class="stage-timing"><span>去抖 State machine</span><span class="track"><i style="--w:2%"></i></span><span class="ms">0.10</span></div>
+                  <div class="stage-timing"><span>渲染 HUD</span><span class="track"><i style="--w:32%"></i></span><span class="ms">2.50</span></div>
+                </div>
+              </div>
+            </section>
+
+            <section class="panel" style="flex:1;min-height:0">
+              <header class="panel-head">
+                <div class="ph-left"><h2 class="panel-title">服务日志<span class="en">Runtime Log</span></h2></div>
+                <div class="ph-right"><span class="tag">SSE · 跟随</span><span class="tag">LEVEL ≥ INFO</span></div>
+              </header>
+              <div class="panel-body logs">
+                <div class="log-row"><span class="t">21:30:41</span><span class="lv">INFO</span><span class="msg">job#a41f frame=1284 tracks=14 events=2 latency=12.8ms</span></div>
+                <div class="log-row"><span class="t">21:30:40</span><span class="lv">INFO</span><span class="msg">POST /api/jobs/a41f/alerts 204 · 1.2ms · push=2</span></div>
+                <div class="log-row"><span class="t">21:30:38</span><span class="lv warn">WARN</span><span class="msg">speed_limit_exceeded id=V-021 speed=41.6 limit=30.0</span></div>
+                <div class="log-row"><span class="t">21:30:26</span><span class="lv">INFO</span><span class="msg">event opened key=V-034:P-091 level=2 ttc=3.20</span></div>
+                <div class="log-row"><span class="t">21:30:13</span><span class="lv">INFO</span><span class="msg">alert fanout driver=2 roadside=1 ws_clients=3</span></div>
+                <div class="log-row"><span class="t">21:30:12</span><span class="lv">INFO</span><span class="msg">event confirmed key=V-021:P-088 level=3 ttc=0.86 frames=3</span></div>
+                <div class="log-row"><span class="t">21:29:41</span><span class="lv">INFO</span><span class="msg">stitch restored canonical=V-021 gap=0.42s cost=0.031</span></div>
+                <div class="log-row"><span class="t">21:28:50</span><span class="lv">INFO</span><span class="msg">calibration verify rmse=0.42px points=4 method=RANSAC</span></div>
+                <div class="log-row"><span class="t">21:28:02</span><span class="lv">INFO</span><span class="msg">GET /api/jobs/a41f/mjpeg 200 · stream open</span></div>
+                <div class="log-row"><span class="t">21:27:44</span><span class="lv">INFO</span><span class="msg">job#a41f started source=rtsp://10.0.2.11/cam02 fps=30</span></div>
+                <div class="log-row"><span class="t">21:27:43</span><span class="lv">INFO</span><span class="msg">service listening 127.0.0.1:47121 · token auth on</span></div>
+                <div class="log-row"><span class="t">21:27:40</span><span class="lv">INFO</span><span class="msg">config fingerprint 9f2c·be81 presets=4 runs=12</span></div>
+                <div class="log-row"><span class="t">21:27:38</span><span class="lv">INFO</span><span class="msg">geometry restored canonical=26.5×9.8 m scale=1.00</span></div>
+                <div class="log-row"><span class="t">21:27:31</span><span class="lv">INFO</span><span class="msg">gpu init device=RTX_5060_Ti compute=12.8 cuda=12.4</span></div>
+                <div class="log-row"><span class="t">21:27:29</span><span class="lv">INFO</span><span class="msg">homography loaded rmse=0.42px src=calibration.json</span></div>
+                <div class="log-row"><span class="t">21:27:12</span><span class="lv">INFO</span><span class="msg">GET /api/presets 200 · 3.1ms</span></div>
+                <div class="log-row"><span class="t">21:26:58</span><span class="lv">INFO</span><span class="msg">GET /api/jobs 200 · 0.9ms · running=1</span></div>
+                <div class="log-row"><span class="t">21:26:40</span><span class="lv">INFO</span><span class="msg">ws /alerts connected client=driver-2 lag=0</span></div>
+              </div>
+            </section>
+          </div>
+
+          <div class="obs-col">
+            <section class="panel">
+              <header class="panel-head"><div class="ph-left"><h2 class="panel-title">配置指纹</h2></div><span class="tag">SHA256</span></header>
+              <div class="kv-list">
+                <div class="kv-row"><span class="k">SPEED LIMIT</span><span class="v">30.0 km/h · tolerance 2.0</span></div>
+                <div class="kv-row"><span class="k">TTC CRITICAL</span><span class="v">1.80 s</span></div>
+                <div class="kv-row"><span class="k">TTC CAUTION</span><span class="v">3.50 s</span></div>
+                <div class="kv-row"><span class="k">HORIZON</span><span class="v">3.50 s</span></div>
+                <div class="kv-row"><span class="k">SPEED MODEL</span><span class="v">ctrv · ekf</span></div>
+                <div class="kv-row"><span class="k">CONFLICT MODEL</span><span class="v">obb_ssm</span></div>
+                <div class="kv-row"><span class="k">CONFIG HASH</span><span class="v">9f2c…be41</span></div>
+                <div class="kv-row"><span class="k">GIT</span><span class="v">c5ef017 · clean</span></div>
+                <div class="kv-row"><span class="k">TORCH / CUDA</span><span class="v">2.11.0+cu128 · 12.8</span></div>
+              </div>
+            </section>
+
+            <section class="panel">
+              <header class="panel-head"><div class="ph-left"><h2 class="panel-title">接口与队列</h2></div><span class="tag">LOCAL</span></header>
+              <div class="kv-list">
+                <div class="kv-row"><span class="k">/api/health</span><span class="v">200 · 0.4 ms</span></div>
+                <div class="kv-row"><span class="k">/api/jobs/a41f</span><span class="v">200 · 0.8 ms</span></div>
+                <div class="kv-row"><span class="k">/api/jobs/…/mjpeg</span><span class="v">200 · streaming</span></div>
+                <div class="kv-row"><span class="k">/api/runs/…/timeline</span><span class="v">200 · 21 ms</span></div>
+                <div class="kv-row"><span class="k">WS /alerts</span><span class="v">3 clients · 42 msg/s</span></div>
+                <div class="kv-row"><span class="k">QUEUE</span><span class="v">0 running · 0 pending</span></div>
+              </div>
+            </section>
+
+            <section class="panel" style="flex:1;min-height:0">
+              <header class="panel-head"><div class="ph-left"><h2 class="panel-title">作业队列</h2></div><span class="tag">2 TOTAL</span></header>
+              <div class="panel-body">
+                <div class="feed">
+                  <div class="feed-row"><span class="feed-time">21:27</span><span class="sq ok"></span><span class="feed-text">job#a41f · 实时监测 · 北门</span><span class="mono" style="font-size:9px;color:var(--ok)">RUNNING</span></div>
+                  <div class="feed-row"><span class="feed-time">20:14</span><span class="sq idle"></span><span class="feed-text">run#7d2c · 历史回放 · 西门</span><span class="mono" style="font-size:9px;color:var(--ink-3)">DONE</span></div>
+                </div>
+                <div style="padding:12px 13px;border-top:1px solid var(--hairline);display:grid;gap:8px">
+                  <div class="spread"><span class="mono" style="font-size:9px;color:var(--ink-3)">UPTIME</span><span class="mono" style="font-size:10px">02:03:58</span></div>
+                  <div class="spread"><span class="mono" style="font-size:9px;color:var(--ink-3)">MEMORY RSS</span><span class="mono" style="font-size:10px">842 MB</span></div>
+                  <div class="spread"><span class="mono" style="font-size:9px;color:var(--ink-3)">FRAMES</span><span class="mono" style="font-size:10px">18,204</span></div>
+                </div>
+              </div>
+            </section>
+          </div>
+        </div>
+      </section>
+
+      <!-- Placeholder screens for other nav items -->
+      <section class="screen" data-screen="tracks" hidden>
+        <div class="panel" style="height:100%">
+          <header class="panel-head"><div class="ph-left"><h2 class="panel-title">轨迹档案<span class="en">Track Archive</span></h2></div><span class="tag accent">PROTOTYPE SCOPE</span></header>
+          <div class="panel-body" style="display:grid;place-items:center;color:var(--ink-3);font-family:var(--font-mono);font-size:10px;letter-spacing:.08em">
+            TRACK ARCHIVE — SPEC ONLY
+          </div>
+        </div>
+      </section>
+      <section class="screen" data-screen="calib" hidden>
+        <div class="panel" style="height:100%">
+          <header class="panel-head"><div class="ph-left"><h2 class="panel-title">标定工作室<span class="en">Calibration Studio</span></h2></div><span class="tag accent">PROTOTYPE SCOPE</span></header>
+          <div class="panel-body" style="display:grid;place-items:center;color:var(--ink-3);font-family:var(--font-mono);font-size:10px;letter-spacing:.08em">
+            CALIBRATION STUDIO — SPEC ONLY
+          </div>
+        </div>
+      </section>
+      <section class="screen" data-screen="analysis" hidden>
+        <div class="panel" style="height:100%">
+          <header class="panel-head"><div class="ph-left"><h2 class="panel-title">实验中心<span class="en">Analysis Center</span></h2></div><span class="tag accent">PROTOTYPE SCOPE</span></header>
+          <div class="panel-body" style="display:grid;place-items:center;color:var(--ink-3);font-family:var(--font-mono);font-size:10px;letter-spacing:.08em">
+            ANALYSIS CENTER — SPEC ONLY
+          </div>
+        </div>
+      </section>
+
+    </main>
+  </div>
+</div>
+<script src="app.js"></script>
+</body>
+</html>

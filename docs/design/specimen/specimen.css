@@ -1,0 +1,485 @@
+/* ============================================================
+   CampusMotion · 设计语言样张 v2
+   字体：MiSans（中文）/ Geist（拉丁与数字）
+   主题：Apple · Linear · Nothing —— 中性灰阶 + 单一强调色
+   ============================================================ */
+
+@font-face {
+  font-family: "Geist";
+  src: url("./fonts/geist-latin-wght-normal.woff2") format("woff2-variations");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  --font-sans: "MiSans", "Noto Sans SC", "PingFang SC", "Microsoft YaHei UI", system-ui, sans-serif;
+  --font-num: "Geist", "MiSans", system-ui, sans-serif;
+
+  --canvas: #f4f4f1;
+  --surface: #ffffff;
+  --surface-2: #fafaf7;
+  --line: #e6e6e0;
+  --line-strong: #d5d5cd;
+  --ink: #17191a;
+  --ink-2: #5a6061;
+  --ink-3: #8c9193;
+  --accent: #c9d42b;
+  --accent-ink: #17190c;
+
+  --r3: #b3302b;
+  --r2: #a9540e;
+  --r1: #7e5f10;
+  --ok: #1f7a4d;
+
+  --radius-panel: 14px;
+  --radius-field: 10px;
+  --radius-btn: 8px;
+  --radius-chip: 6px;
+
+  --shadow-1: 0 1px 2px rgba(23, 25, 26, 0.05);
+  --shadow-2: 0 1px 2px rgba(23, 25, 26, 0.04), 0 6px 16px -8px rgba(23, 25, 26, 0.12);
+}
+
+html[data-theme="dark"] {
+  --canvas: #0b0c0d;
+  --surface: #131517;
+  --surface-2: #191c1e;
+  --line: #24282b;
+  --line-strong: #33383b;
+  --ink: #ecefea;
+  --ink-2: #a6acae;
+  --ink-3: #767d80;
+  --accent: #dce63f;
+  --accent-ink: #0b0c0d;
+
+  --r3: #f0615a;
+  --r2: #e8933b;
+  --r1: #d9b44a;
+  --ok: #4cc38a;
+
+  --shadow-1: none;
+  --shadow-2: none;
+}
+
+* { box-sizing: border-box; }
+
+html, body { margin: 0; }
+
+body {
+  background: var(--canvas);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  line-height: 22px;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+.page {
+  max-width: 1180px;
+  margin: 0 auto;
+  padding: 48px 40px 96px;
+}
+
+/* ---------- 页头 ---------- */
+.masthead {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 24px;
+  padding-bottom: 20px;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 40px;
+}
+
+.masthead h1 {
+  margin: 0 0 6px;
+  font-size: 22px;
+  line-height: 30px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.masthead p {
+  margin: 0;
+  color: var(--ink-2);
+  font-size: 13px;
+  line-height: 20px;
+}
+
+.masthead .stamp {
+  font-family: var(--font-num);
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--ink-3);
+  letter-spacing: 0.04em;
+  text-align: right;
+  white-space: nowrap;
+}
+
+/* ---------- 章节 ---------- */
+section { margin-bottom: 56px; }
+
+.sec-head {
+  display: flex;
+  align-items: baseline;
+  gap: 12px;
+  margin-bottom: 18px;
+}
+
+.sec-no {
+  font-family: var(--font-num);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ink-3);
+  letter-spacing: 0.06em;
+}
+
+.sec-head h2 {
+  margin: 0;
+  font-size: 16px;
+  line-height: 24px;
+  font-weight: 600;
+}
+
+.sec-head .note {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--ink-3);
+}
+
+.panel {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+  box-shadow: var(--shadow-1);
+}
+
+.pad { padding: 28px 28px; }
+
+/* ---------- 字体样张 ---------- */
+.spec-chinese {
+  font-size: 30px;
+  line-height: 46px;
+  font-weight: 500;
+  letter-spacing: 0;
+  margin: 0 0 8px;
+}
+
+.spec-chinese small {
+  font-size: 15px;
+  font-weight: 400;
+  color: var(--ink-3);
+}
+
+.spec-latin {
+  font-family: var(--font-num);
+  font-size: 30px;
+  line-height: 40px;
+  font-weight: 500;
+  letter-spacing: -0.02em;
+  margin: 0 0 4px;
+  font-variant-numeric: tabular-nums;
+}
+
+.weights {
+  display: flex;
+  gap: 32px;
+  flex-wrap: wrap;
+  margin-top: 20px;
+  padding-top: 20px;
+  border-top: 1px solid var(--line);
+}
+
+.weights div { min-width: 150px; }
+
+.weights b {
+  display: block;
+  font-size: 22px;
+  line-height: 30px;
+  font-weight: 500;
+  margin-bottom: 4px;
+}
+
+.weights span {
+  font-family: var(--font-num);
+  font-size: 11px;
+  color: var(--ink-3);
+  letter-spacing: 0.04em;
+}
+
+/* ---------- 字阶表 ---------- */
+table.scale {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+table.scale th {
+  text-align: left;
+  font-weight: 500;
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  color: var(--ink-3);
+  padding: 0 12px 10px 0;
+  border-bottom: 1px solid var(--line);
+  font-family: var(--font-num);
+}
+
+table.scale td {
+  padding: 12px 12px 12px 0;
+  border-bottom: 1px solid var(--line);
+  vertical-align: baseline;
+}
+
+table.scale tr:last-child td { border-bottom: 0; }
+
+table.scale .mono {
+  font-family: var(--font-num);
+  font-size: 11.5px;
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+table.scale .sample { color: var(--ink); }
+
+/* ---------- 色板 ---------- */
+.swatches {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(196px, 1fr));
+  gap: 1px;
+  background: var(--line);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+  overflow: hidden;
+}
+
+.swatch {
+  background: var(--surface);
+  padding: 14px 14px 12px;
+}
+
+.swatch .chip {
+  height: 56px;
+  border-radius: 8px;
+  border: 1px solid rgba(0, 0, 0, 0.06);
+  margin-bottom: 10px;
+}
+
+html[data-theme="dark"] .swatch .chip { border-color: rgba(255, 255, 255, 0.08); }
+
+.swatch .name {
+  font-size: 12px;
+  font-weight: 500;
+  margin-bottom: 2px;
+}
+
+.swatch .meta {
+  font-family: var(--font-num);
+  font-size: 11px;
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+/* ---------- 圆角与层次 ---------- */
+.radii {
+  display: flex;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+
+.radii .item {
+  width: 132px;
+  padding: 18px 14px;
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  text-align: center;
+}
+
+.radii .item .box {
+  height: 44px;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  margin-bottom: 10px;
+}
+
+.radii .item span {
+  font-family: var(--font-num);
+  font-size: 11px;
+  color: var(--ink-3);
+}
+
+/* ---------- 组件 ---------- */
+.row { display: flex; gap: 12px; flex-wrap: wrap; align-items: center; }
+
+.btn {
+  height: 34px;
+  padding: 0 16px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  border-radius: var(--radius-btn);
+  border: 1px solid transparent;
+  font-family: var(--font-sans);
+  font-size: 13px;
+  font-weight: 500;
+  background: none;
+  color: var(--ink);
+  cursor: pointer;
+}
+
+.btn-primary { background: var(--ink); color: var(--canvas); }
+.btn-accent { background: var(--accent); color: var(--accent-ink); }
+.btn-outline { border-color: var(--line-strong); background: var(--surface); }
+.btn-ghost { color: var(--ink-2); }
+.btn-ghost:hover { background: var(--surface-2); color: var(--ink); }
+
+.field {
+  height: 34px;
+  min-width: 240px;
+  padding: 0 12px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-field);
+  background: var(--surface);
+  color: var(--ink-3);
+  font-size: 13px;
+}
+
+.risk {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 24px;
+  padding: 0 8px;
+  border-radius: var(--radius-chip);
+  font-size: 11.5px;
+  font-weight: 500;
+  border: 1px solid currentColor;
+  background: color-mix(in srgb, currentColor 8%, transparent);
+}
+
+.risk .dot { width: 5px; height: 5px; background: currentColor; border-radius: 1px; }
+.risk-3 { color: var(--r3); }
+.risk-2 { color: var(--r2); }
+.risk-1 { color: var(--r1); }
+.risk-0 { color: var(--ink-2); }
+.risk-ok { color: var(--ok); }
+
+.kpi {
+  width: 208px;
+  padding: 16px 18px 18px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-field);
+  background: var(--surface);
+}
+
+.kpi .k {
+  font-size: 12px;
+  color: var(--ink-2);
+  margin-bottom: 10px;
+}
+
+.kpi .v {
+  font-family: var(--font-num);
+  font-size: 32px;
+  line-height: 36px;
+  font-weight: 500;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+}
+
+.kpi .v em {
+  font-family: var(--font-sans);
+  font-style: normal;
+  font-size: 12px;
+  font-weight: 400;
+  color: var(--ink-3);
+  margin-left: 4px;
+  letter-spacing: 0;
+}
+
+.kpi .s {
+  margin-top: 8px;
+  font-size: 11.5px;
+  color: var(--ink-3);
+}
+
+.trow {
+  display: grid;
+  grid-template-columns: 88px 1fr 92px 84px 96px;
+  align-items: center;
+  gap: 16px;
+  height: 42px;
+  padding: 0 16px;
+  border-bottom: 1px solid var(--line);
+  font-size: 13px;
+}
+
+.trow:last-child { border-bottom: 0; }
+.trow .n { font-family: var(--font-num); font-variant-numeric: tabular-nums; }
+.trow .muted { color: var(--ink-2); }
+.trow.selected { background: var(--surface-2); }
+
+/* ---------- 图标 ---------- */
+.icons {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+  gap: 1px;
+  background: var(--line);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+  overflow: hidden;
+}
+
+.icons .cell {
+  background: var(--surface);
+  padding: 18px 12px 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  color: var(--ink);
+}
+
+.icons .cell span {
+  font-family: var(--font-num);
+  font-size: 10px;
+  color: var(--ink-3);
+  letter-spacing: 0.02em;
+}
+
+.icons svg { stroke-width: 1.5; }
+
+.foot {
+  margin-top: 64px;
+  padding-top: 18px;
+  border-top: 1px solid var(--line);
+  display: flex;
+  justify-content: space-between;
+  gap: 24px;
+  font-size: 11.5px;
+  color: var(--ink-3);
+}
+
+.foot code {
+  font-family: var(--font-num);
+  font-size: 11px;
+  color: var(--ink-2);
+}
+
+/* ---------- 项目自带图标 ---------- */
+.ic { display: inline-flex; align-items: center; justify-content: center; color: currentColor; }
+.ic svg { display: block; }
+.icons .cell .ic { color: var(--ink); }
+
+.note-line { font: 400 13px/1.7 var(--font-sans); color: var(--ink-2); border-top: 1px solid var(--line); padding-top: 18px; margin: 0; }
+.note-line b { color: var(--ink); font-weight: 500; margin-right: 12px; }
+.note-line code { font: 400 12px/1 var(--font-mono); color: var(--ink); background: var(--surface-2); padding: 3px 6px; border-radius: 5px; }

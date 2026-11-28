@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>启动动效样张 · v1</title>
+<link rel="stylesheet" href="launch.css">
+</head>
+<body>
+<div class="page">
+  <header class="page-head">
+    <div>
+      <h1>启动动效样张 · v1</h1>
+      <p class="page-sub">深色单主题 · 一帧都不多余 · 总时长 1600 ms · 60 fps</p>
+    </div>
+    <div class="page-side">
+      <span class="mono">CampusMotion / Launch v1</span>
+      <span class="mono dim">1920 × 1080 · MiSans + Geist</span>
+    </div>
+  </header>
+
+  <!-- 舞台：真实启动序列 -->
+  <section class="stage" id="stage">
+    <!-- 1. 发丝线扫过 -->
+    <div class="sweep" id="sweep"></div>
+
+    <!-- 2. 品牌块 -->
+    <div class="boot" id="boot">
+      <div class="boot-center">
+        <div class="mark" id="mark"></div>
+        <div class="word" id="word">CAMPUSMOTION</div>
+        <div class="sub" id="sub">ENGINEERING VISION PLATFORM</div>
+      </div>
+      <div class="boot-build mono">v3.0.0 · webview2 · 1920 × 1080</div>
+      <div class="lines" id="lines">
+        <span class="line" id="l1"><i class="ok"></i>analysis service<span class="val">127.0.0.1:47121</span></span>
+        <span class="line" id="l2"><i class="ok"></i>calibration<span class="val">RMSE 0.42 px</span></span>
+        <span class="line" id="l3"><i class="ok"></i>camera CAM-02<span class="val">25 fps</span></span>
+      </div>
+    </div>
+
+    <!-- 3. 主界面骨架 → 内容 -->
+    <div class="shell" id="shell">
+      <aside class="rail" id="rail">
+        <span class="rail-mark"></span>
+        <span class="rail-item on"></span>
+        <span class="rail-item"></span>
+        <span class="rail-item"></span>
+        <span class="rail-item"></span>
+      </aside>
+      <header class="topbar" id="topbar">
+        <span class="brand">CAMPUSMOTION</span>
+        <span class="crumbs mono">北门 · 人车混行区 <em>N-02</em></span>
+        <span class="spacer"></span>
+        <span class="search"><span class="mono">搜索目标 / 事件 / 运行记录</span></span>
+        <span class="live" id="live"><i></i>LIVE</span>
+        <span class="clock mono" id="clock">23:41:07</span>
+      </header>
+      <div class="kpis" id="kpis">
+        <div class="kpi"><span class="k-label">在途目标</span><span class="k-value n" data-to="12">0<em>个</em></span></div>
+        <div class="kpi"><span class="k-label">最大车速</span><span class="k-value n" data-to="22.4" data-dec="1">0<em>km/h</em></span></div>
+        <div class="kpi"><span class="k-label">最小 TTC</span><span class="k-value n crit" data-to="1.2" data-dec="1">0<em>s</em></span></div>
+        <div class="kpi"><span class="k-label">活动事件</span><span class="k-value n" data-to="1">0<em>· 24 h 内 4</em></span></div>
+        <div class="kpi"><span class="k-label">处理延迟 P95</span><span class="k-value n" data-to="12.8" data-dec="1">0<em>ms</em></span></div>
+      </div>
+      <div class="main" id="main">
+        <div class="panel panel-stage" id="pstage">
+          <div class="panel-head"><span class="mono">实时轨迹视口</span><span class="mono dim">LIVE TRAJECTORY</span></div>
+          <div class="frame" id="frame">
+            <img class="frame-img" src="../screens/frame-night.png" alt="">
+            <div class="frame-grain"></div>
+            <span class="frame-chip mono">CAM-02 · 25 FPS</span>
+          </div>
+        </div>
+        <div class="panel panel-side" id="pside">
+          <div class="panel-head"><span class="mono">风险态势</span><span class="mono dim">L0 — L3</span></div>
+          <div class="ladder">
+            <span class="row"><i class="d r3"></i>L3 临界<b class="n" data-to="1">0</b></span>
+            <span class="row"><i class="d r2"></i>L2 注意<b class="n" data-to="1">0</b></span>
+            <span class="row"><i class="d r1"></i>L1 超速<b class="n" data-to="0">0</b></span>
+            <span class="row"><i class="d r0"></i>L0 正常<b class="n" data-to="10">0</b></span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <div class="controls">
+    <button class="btn primary" id="play">重播</button>
+    <span class="mono dim" id="tlabel">t = 0 ms</span>
+    <span class="spacer"></span>
+    <span class="mono dim">切换 <code>?t=750&amp;freeze</code> 可直接停在某一帧</span>
+  </div>
+
+  <!-- 分镜表 -->
+  <section class="block">
+    <div class="block-head"><h2>分镜</h2><span class="mono dim">一段只做一件事</span></div>
+    <table class="spec">
+      <thead><tr><th>时间</th><th>画面</th><th>动作</th><th>缓动</th></tr></thead>
+      <tbody>
+        <tr><td class="mono">0 — 320</td><td>空场</td><td>一条 1 px 发丝线从中线向两侧展开，露出页面底色</td><td>e-out 320 ms</td></tr>
+        <tr><td class="mono">120 — 600</td><td>品牌块</td><td>方块落位；字标字距 0.42 em → 0.14 em；副标淡入</td><td>e-out 480 ms</td></tr>
+        <tr><td class="mono">420 — 760</td><td>自检行</td><td>三行等宽状态逐行出现，每行 80 ms，尾值右对齐</td><td>e-std 200 ms</td></tr>
+        <tr><td class="mono">760 — 1160</td><td>骨架</td><td>侧栏 / 顶栏 / 五格 KPI / 两块面板依次描边落位（步进 40 ms）</td><td>e-out 280 ms</td></tr>
+        <tr><td class="mono">980 — 1400</td><td>内容</td><td>骨架填充为真实内容；KPI 数字 rAF 滚动，等宽数字不抖动</td><td>数字 320 ms e-out</td></tr>
+        <tr><td class="mono">1160 — 1600</td><td>首帧</td><td>视频从 1.03 → 1.00、透明度 0 → 1；LIVE 点开始呼吸</td><td>e-std 440 ms</td></tr>
+      </tbody>
+    </table>
+  </section>
+
+  <section class="block">
+    <div class="block-head"><h2>参考</h2><span class="mono dim">只取结构，不取装饰</span></div>
+    <ul class="refs">
+      <li><b>Apple HIG · Launching</b> — 启动屏只做"交接"：立刻给出与首屏同构的静态画面，数据随后填入，避免白闪与二次跳变。</li>
+      <li><b>IBM Carbon · Loading</b> — 骨架屏与内容共享同一套栅格，占位块的圆角、间距、行高必须与真实组件一致，否则会出现"抖动一下才对"。</li>
+      <li><b>Material 3 · Motion</b> — 三段式编排：容器先到、内容后到、强调最后到；时长随元素面积增长，大面板不超过 400 ms。</li>
+      <li><b>Linear</b> — 冷启动不播 Logo 动画，直接给壳与快捷键，用"已经在工作"的姿态替代进程感。</li>
+      <li><b>Raycast / Vercel</b> — 单行状态文案承担"进程感"，文案是等宽字体 + 真实数值，而不是"Loading…"。</li>
+    </ul>
+  </section>
+</div>
+<script src="launch.js"></script>
+</body>
+</html>

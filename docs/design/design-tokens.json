@@ -1,0 +1,115 @@
+{
+  "$schema": "https://design-tokens.org/schema.json",
+  "name": "CampusMotion · Engineering Vision Platform",
+  "version": "2.0.0",
+  "updated": "2026-11-28",
+  "principle": "中文优先 · 中性灰阶 · 单一强调色 · 颜色只承担风险语义",
+  "font": {
+    "sans": "\"MiSans\", \"Noto Sans SC\", \"PingFang SC\", \"Microsoft YaHei UI\", system-ui, sans-serif",
+    "num": "\"Geist\", \"MiSans\", ui-monospace, sans-serif",
+    "mono": "\"Geist Mono\", \"JetBrains Mono\", ui-monospace, monospace",
+    "feature": {
+      "digits": "tabular-nums",
+      "cjkTracking": "0",
+      "latinTitleTracking": "-0.01em"
+    },
+    "license": {
+      "MiSans": "小米字库许可：免费商用，须在软件中注明使用 MiSans，禁止改编与单独再分发字体文件",
+      "Geist": "SIL OFL 1.1，可随安装包分发",
+      "Noto Sans SC": "SIL OFL 1.1，可随安装包分发",
+      "Lucide": "ISC"
+    }
+  },
+  "type": {
+    "display": { "size": 32, "lineHeight": 40, "weight": 600, "tracking": "-0.01em" },
+    "h1": { "size": 22, "lineHeight": 30, "weight": 600, "tracking": "0" },
+    "h2": { "size": 16, "lineHeight": 24, "weight": 600, "tracking": "0" },
+    "body": { "size": 14, "lineHeight": 22, "weight": 400, "tracking": "0" },
+    "body-sm": { "size": 13, "lineHeight": 20, "weight": 400, "tracking": "0" },
+    "label": { "size": 12, "lineHeight": 18, "weight": 500, "tracking": "0" },
+    "caption": { "size": 11, "lineHeight": 16, "weight": 500, "tracking": "0.01em" },
+    "metric": { "size": 32, "lineHeight": 38, "weight": 500, "tracking": "-0.02em", "feature": "tabular-nums" }
+  },
+  "space": { "1": 4, "2": 8, "3": 12, "4": 16, "5": 20, "6": 24, "8": 32, "10": 40, "12": 48 },
+  "radius": { "panel": 14, "field": 10, "button": 8, "chip": 6, "pill": 999 },
+  "color": {
+    "light": {
+      "canvas": "#F4F4F1",
+      "surface": "#FFFFFF",
+      "surface-2": "#FAFAF7",
+      "line": "#E6E6E0",
+      "line-strong": "#D5D5CD",
+      "ink": "#17191A",
+      "ink-2": "#5A6061",
+      "ink-3": "#8C9193",
+      "accent": "#C9D42B",
+      "accent-ink": "#17190C",
+      "risk-3": "#B3302B",
+      "risk-2": "#A9540E",
+      "risk-1": "#7E5F10",
+      "risk-0": "#5A6061",
+      "ok": "#1F7A4D"
+    },
+    "dark": {
+      "canvas": "#0B0C0D",
+      "surface": "#131517",
+      "surface-2": "#191C1E",
+      "line": "#24282B",
+      "line-strong": "#33383B",
+      "ink": "#ECEFEA",
+      "ink-2": "#A6ACAE",
+      "ink-3": "#767D80",
+      "accent": "#DCE63F",
+      "accent-ink": "#0B0C0D",
+      "risk-3": "#F0615A",
+      "risk-2": "#E8933B",
+      "risk-1": "#D9B44A",
+      "risk-0": "#A6ACAE",
+      "ok": "#4CC38A"
+    }
+  },
+  "contrast": {
+    "rule": "正文 ≥ 4.5:1；大字与图形标记 ≥ 3:1；强调色只做填充，不承载文字语义",
+    "light": {
+      "ink/surface": 17.8,
+      "ink-2/surface": 6.69,
+      "risk-3/surface": 6.22,
+      "risk-2/surface": 5.30,
+      "risk-1/surface": 5.95,
+      "ok/surface": 5.32,
+      "accent-ink/accent": 10.97
+    },
+    "dark": {
+      "ink/surface": 15.78,
+      "ink-2/surface": 7.96,
+      "risk-3/surface": 5.72,
+      "risk-2/surface": 7.55,
+      "risk-1/surface": 9.22,
+      "ok/surface": 8.26,
+      "accent-ink/accent": 14.39
+    }
+  },
+  "elevation": {
+    "light": {
+      "panel": "0 1px 2px rgba(23,25,26,0.05)",
+      "popover": "0 1px 2px rgba(23,25,26,0.04), 0 6px 16px -8px rgba(23,25,26,0.12)"
+    },
+    "dark": { "panel": "none", "popover": "0 8px 24px -12px rgba(0,0,0,0.8)" }
+  },
+  "icon": {
+    "library": "lucide",
+    "strokeWidth": 1.5,
+    "sizes": [16, 20],
+    "nav": ["layout-dashboard", "route", "triangle-alert", "sliders-horizontal", "flask-conical", "activity"],
+    "status": ["cctv", "gauge", "timer", "radio"],
+    "action": ["search", "download", "folder-open", "play"],
+    "chrome": ["sun", "moon", "filter", "chevron-down"]
+  },
+  "stack": {
+    "app": "Tauri 2 + WebView2",
+    "ui": "React 19 + Vite 8 + TypeScript 7",
+    "style": "Tailwind CSS 4.3 + shadcn 4.23 (base-nova / Base UI)",
+    "icons": "lucide-react 1.82",
+    "notes": "shadcn 4.x 默认组件基于 @base-ui/react；cn 助手为独立依赖 cn@0.5.2；TS 7 已移除 baseUrl，别名只能写 paths"
+  }
+}

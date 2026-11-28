@@ -1,0 +1,235 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>CampusMotion · 实时主控屏</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="app">
+
+  <!-- 顶栏 -->
+  <header class="topbar">
+    <div class="brand">
+      <span class="mark">{{icon:activity 20}}</span>
+      <span>
+        <span class="name">CAMPUSMOTION</span>
+      </span>
+    </div>
+
+    <div class="station">
+      <span class="t">北门 · 人车混行区 N-02</span>
+      <span class="chev">{{icon:chevron-down}}</span>
+      <span class="meta">CAM-02 · 960×540 · 25 FPS · 限速 30</span>
+    </div>
+
+    <div class="search">{{icon:search 14}}搜索目标 / 事件 / 运行记录<kbd>⌘K</kbd></div>
+
+    <span class="live"><i class="dot"></i><span class="t">LIVE</span></span>
+    <span class="clock n">23:41:07</span>
+    <span class="who"><i class="av">值班</i>王工</span>
+  </header>
+
+  <!-- 侧栏 -->
+  <nav class="rail">
+    <button class="item on">{{icon:activity 18}}<span class="lb">总览</span></button>
+    <button class="item">{{icon:webcam 18}}<span class="lb">实时</span></button>
+    <button class="item">{{icon:triangle-alert 18}}<span class="lb">事件</span></button>
+    <button class="item">{{icon:file-chart-column 18}}<span class="lb">分析</span></button>
+    <button class="item">{{icon:flask-conical 18}}<span class="lb">实验</span></button>
+    <button class="item">{{icon:gauge 18}}<span class="lb">观测</span></button>
+    <span class="spacer"></span>
+    <button class="item">{{icon:circle-user-round 18}}<span class="lb">账户</span></button>
+  </nav>
+
+  <!-- 主区 -->
+  <main class="main">
+
+    <section class="kpis">
+      <div class="kpi">
+        <span class="k">在途目标</span>
+        <span class="v n">12<em>个</em></span>
+        <span class="s">车辆 1 · 行人 11 · 自行车 0</span>
+        <svg class="spark" viewBox="0 0 84 26" fill="none" stroke="currentColor" stroke-width="1.2">{{spark:0}}</svg>
+      </div>
+      <div class="kpi">
+        <span class="k">最大车速</span>
+        <span class="v n">22.4<em>km/h</em></span>
+        <span class="s">V-021 · 限速 30 · 未超速</span>
+        <svg class="spark" viewBox="0 0 84 26" fill="none" stroke="currentColor" stroke-width="1.2">{{spark:1}}</svg>
+      </div>
+      <div class="kpi hot">
+        <span class="k">最小 TTC</span>
+        <span class="v n">1.2<em>s</em></span>
+        <span class="s">临界 1.8 s · 注意 3.5 s</span>
+        <svg class="spark" viewBox="0 0 84 26" fill="none" stroke="currentColor" stroke-width="1.2">{{spark:2}}</svg>
+      </div>
+      <div class="kpi">
+        <span class="k">活动事件</span>
+        <span class="v n">1<em>· 24 h 内 4</em></span>
+        <span class="s">L3 临界 1 · 已确认 0</span>
+        <svg class="spark" viewBox="0 0 84 26" fill="none" stroke="currentColor" stroke-width="1.2">{{spark:3}}</svg>
+      </div>
+      <div class="kpi">
+        <span class="k">处理延迟 P95</span>
+        <span class="v n">12.8<em>ms</em></span>
+        <span class="s">25 FPS · 118 ms 端到端 · GPU</span>
+        <svg class="spark" viewBox="0 0 84 26" fill="none" stroke="currentColor" stroke-width="1.2">{{spark:4}}</svg>
+      </div>
+    </section>
+
+    <!-- 视口 -->
+    <section class="panel stagewrap">
+      <div class="panel-head">
+        <span class="t">实时轨迹视口</span>
+        <span class="en">Live Trajectory</span>
+        <div class="right">
+          <div class="seg">
+            <button class="on">轨迹</button>
+            <button>预测</button>
+            <button>走廊</button>
+            <button>原始</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="stage" id="stage">
+        <div class="frame">
+          <img src="frame-night.png" alt="CAM-02 实时画面">
+          <canvas id="ov"></canvas>
+        </div>
+        <div class="scrim top"></div>
+        <div class="scrim bot"></div>
+        <div class="scan"></div>
+
+        <div class="hud tl">
+          <span>CAM-02 · 960×540 · 25 FPS</span>
+          <span>HOMOGRAPHY RMSE 0.42 PX · 6.0 × 15.0 M</span>
+          <span>FRAME 001284 · 23:41:07.216</span>
+        </div>
+        <div class="hud tr">
+          <span>MJPEG · 12.8 MS · YOLOv8n + BYTETRACK</span>
+          <span><b class="ok">SYNC OK</b> · OFFSET 0 F · 25 FPS</span>
+        </div>
+        <div class="hud bl">
+          <span class="sync">{{icon:signal 10}} 30 FPS</span>
+          <span class="sep">|</span>
+          <span>OBJ 12</span>
+          <span class="sep">/</span>
+          <span>TRK 12</span>
+          <span class="sep">/</span>
+          <span style="color:var(--r3)">L3 1</span>
+          <span class="sep">/</span>
+          <span style="color:var(--r2)">L2 1</span>
+        </div>
+      </div>
+
+      <div class="stage-bar">
+        <span class="en" style="font:400 10px/1 var(--font-mono);color:var(--ink-3);letter-spacing:.1em">PIPELINE</span>
+        <div class="pipeline">
+          <span class="p">检测<b>7.9</b>ms</span>
+          <span class="p">跟踪<b>1.3</b>ms</span>
+          <span class="p">缝合<b>0.2</b>ms</span>
+          <span class="p">标定<b>0.1</b>ms</span>
+          <span class="p">测速<b>0.3</b>ms</span>
+          <span class="p">冲突<b>0.4</b>ms</span>
+          <span class="p">去抖<b>0.1</b>ms</span>
+          <span class="p">渲染<b>2.5</b>ms</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- 右栏 -->
+    <aside class="side">
+      <section class="panel">
+        <div class="panel-head"><span class="t">风险态势</span><span class="en">Risk</span><span class="right" style="font:400 10px/1 var(--font-mono);color:var(--ink-3)">近 5 分钟 · 12 目标</span></div>
+        <div class="dist">
+          <div class="row"><span class="lb" style="color:var(--r3)">L3 临界</span><span class="bar"><i style="width:8%;background:var(--r3)"></i></span><span class="ct" style="color:var(--r3)">1</span></div>
+          <div class="row"><span class="lb" style="color:var(--r2)">L2 注意</span><span class="bar"><i style="width:14%;background:var(--r2)"></i></span><span class="ct" style="color:var(--r2)">1</span></div>
+          <div class="row"><span class="lb">L1 超速</span><span class="bar"><i style="width:0%"></i></span><span class="ct">0</span></div>
+          <div class="row"><span class="lb">L0 正常</span><span class="bar"><i style="width:82%;background:var(--ink-3)"></i></span><span class="ct">10</span></div>
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head"><span class="t">活动事件</span><span class="en">Open</span><span class="right" style="font:400 10px/1 var(--font-mono);color:var(--ink-3)">1</span></div>
+        <div class="events">
+          <article class="event" style="border-left:2px solid var(--r3)">
+            <div class="top"><span class="id">EVT-2041</span><span class="risk risk-3"><i class="dot"></i>L3 临界</span><span class="tm">23:41:02</span></div>
+            <div class="ti">车辆—行人轨迹交叉</div>
+            <div class="sub">V-021 × P-088 · 北门人行区 · OBB-SSM</div>
+            <div class="nums">
+              <span class="x"><span class="l">TTC</span><span class="v" style="color:var(--r3)">1.2<span style="font:400 10px/1 var(--font-sans);color:var(--ink-3)"> s</span></span></span>
+              <span class="x"><span class="l">MIN GAP</span><span class="v">1.4<span style="font:400 10px/1 var(--font-sans);color:var(--ink-3)"> m</span></span></span>
+              <span class="x"><span class="l">DURATION</span><span class="v">3.6<span style="font:400 10px/1 var(--font-sans);color:var(--ink-3)"> s</span></span></span>
+            </div>
+            <div class="acts">
+              <button class="btn primary">确认处置</button>
+              <button class="btn">轨迹回放</button>
+            </div>
+          </article>
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head"><span class="t">实时动态</span><span class="en">Feed</span></div>
+        <div class="feed">
+          <div class="f"><span class="tm">23:41:02</span><span class="tx">P-088 进入 V-021 预测走廊</span><span class="lv" style="color:var(--r3)">L3</span></div>
+          <div class="f"><span class="tm">23:40:58</span><span class="tx">V-021 速度 22.4 km/h · 置信 0.94</span><span class="lv">TRK</span></div>
+          <div class="f"><span class="tm">23:40:51</span><span class="tx">P-091 轨迹缝合完成 · gap 0.42 m</span><span class="lv">STITCH</span></div>
+          <div class="f"><span class="tm">23:40:44</span><span class="tx">标定校验 RMSE 0.42 px</span><span class="lv">CALIB</span></div>
+          <div class="f"><span class="tm">23:40:31</span><span class="tx">job#a41f 帧输入 25 FPS 稳定</span><span class="lv">IO</span></div>
+        </div>
+      </section>
+    </aside>
+
+    <!-- 底部 -->
+    <section class="bottom">
+      <div class="panel">
+        <div class="panel-head"><span class="t">活动目标</span><span class="en">Active Tracks</span><span class="right" style="font:400 10px/1 var(--font-mono);color:var(--ink-3)">8 / 12</span></div>
+        <div class="table">
+          <div class="tr hd"><span>目标</span><span>类别</span><span>速度 KM/H</span><span>TTC S</span><span>轨迹</span><span>风险</span></div>
+          <div class="tr sel">
+            <span class="id r3">V-021</span><span>车辆</span><span class="m">22.4</span><span class="m">1.2</span>
+            <span class="track"><i style="height:6px;background:var(--r3);opacity:.5"></i><i style="height:9px;background:var(--r3);opacity:.6"></i><i style="height:12px;background:var(--r3);opacity:.7"></i><i style="height:14px;background:var(--r3);opacity:.85"></i><i style="height:16px;background:var(--r3)"></i></span>
+            <span><span class="risk risk-3"><i class="dot"></i>L3 临界</span></span>
+          </div>
+          <div class="tr">
+            <span class="id r3">P-088</span><span>行人</span><span class="m">1.4</span><span class="m">1.2</span>
+            <span class="track"><i style="height:6px;background:var(--r3);opacity:.55"></i><i style="height:9px;background:var(--r3);opacity:.7"></i><i style="height:13px;background:var(--r3)"></i></span>
+            <span><span class="risk risk-3"><i class="dot"></i>L3 临界</span></span>
+          </div>
+          <div class="tr">
+            <span class="id r2">P-091</span><span>行人</span><span class="m">1.2</span><span class="m">2.6</span>
+            <span class="track"><i style="height:8px;background:var(--r2);opacity:.7"></i><i style="height:11px;background:var(--r2)"></i></span>
+            <span><span class="risk risk-2"><i class="dot"></i>L2 注意</span></span>
+          </div>
+          <div class="tr">
+            <span class="id">P-092</span><span>行人</span><span class="m">1.1</span><span class="m">—</span>
+            <span class="track"><i style="height:8px"></i><i style="height:10px"></i></span>
+            <span><span class="risk risk-0"><i class="dot"></i>L0 正常</span></span>
+          </div>
+          <div class="tr">
+            <span class="id">P-093</span><span>行人</span><span class="m">—</span><span class="m">—</span>
+            <span class="track"><i style="height:7px"></i></span>
+            <span><span class="risk risk-0"><i class="dot"></i>L0 正常</span></span>
+          </div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="panel-head"><span class="t">事件时间轴</span><span class="en">60 s window</span><span class="right" style="font:400 10px/1 var(--font-mono);color:var(--ink-3)">60 S · 5 M</span></div>
+        <div class="timeline">
+          <div class="tl-row"><span>VEH</span><span class="lane"><i class="ev" style="left:38%;width:46%"></i></span></div>
+          <div class="tl-row"><span>VRU</span><span class="lane"><i class="ev2" style="left:52%;width:26%"></i><i class="ev2" style="left:80%;width:12%"></i></span></div>
+          <div class="tl-row"><span>EVENT</span><span class="lane"><i class="ev" style="left:58%;width:34%"></i></span></div>
+          <div class="tl-axis"><span>-60 s</span><span>-45</span><span>-30</span><span>-15</span><span>NOW</span></div>
+        </div>
+      </div>
+    </section>
+
+  </main>
+</div>
+<script src="overlay.js"></script>
+</body>
+</html>
