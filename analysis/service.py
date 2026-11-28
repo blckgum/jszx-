@@ -2769,6 +2769,17 @@ def create_fastapi_app(service: Optional[AnalysisService] = None):
             "默认请使用标准库服务 (--backend stdlib) 或安装 fastapi 与 uvicorn。"
         ) from exc
 
+    # 本模块启用了 `from __future__ import annotations`，路由注解是惰性字符串；
+    # FastAPI 用处理函数的 __globals__ 解析注解，而 Request/WebSocket 等类型是本函数内的
+    # 局部导入，不写进模块全局会让 FastAPI 把它们误判成查询参数（POST /api/jobs 直接 422）。
+    globals().update({
+        "Request": Request,
+        "WebSocket": WebSocket,
+        "WebSocketDisconnect": WebSocketDisconnect,
+        "Response": Response,
+        "StreamingResponse": StreamingResponse,
+    })
+
     svc = service if service is not None else AnalysisService()
     app = FastAPI(title="Campus Conflict Perception Service", version="1.0.0")
 
@@ -2848,6 +2859,13 @@ def create_fastapi_app(service: Optional[AnalysisService] = None):
                 media_type=media_type,
                 headers=dict(_WEB_ASSET_HEADERS),
             )
+        except Exception as exc:
+            _raise_http(exc)
+
+    @app.get("/api/metrics")
+    def metrics():
+        try:
+            return _json_response(svc.get_metrics())
         except Exception as exc:
             _raise_http(exc)
 
