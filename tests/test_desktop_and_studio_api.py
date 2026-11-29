@@ -1824,13 +1824,17 @@ const sandbox = {
       if (sel === "dialog[open]") return byId["job-dialog"].open ? byId["job-dialog"] : null;
       return sel.startsWith("#") ? getEl(sel.slice(1)) : makeNode("div");
     },
-    querySelectorAll: () => [],
+    querySelectorAll: (sel) => {
+      if (sel === "dialog[open]") return byId["job-dialog"].open ? [byId["job-dialog"]] : [];
+      return [];
+    },
     createElement: makeNode,
     createDocumentFragment: () => ({ _isFrag: true, children: [], appendChild(c) { this.children.push(c); } }),
     addEventListener: () => {}
   },
   localStorage: { getItem: () => null, setItem: () => {} },
   navigator: {},
+  HTMLDialogElement: { prototype: { closedBy: "any" } },
   requestAnimationFrame: (fn) => { const id = ++rafSeq; rafQueue.push({ id, fn }); return id; },
   cancelAnimationFrame: (id) => { rafQueue = rafQueue.filter((item) => item.id !== id); },
   setTimeout: () => 1,
@@ -2424,6 +2428,200 @@ async function runChecks() {
   }
   if (dom.jobWeightsHint.hidden || dom.jobWeightsHint.textContent.indexOf("已清除") < 0) {
     throw new Error("Expected inline feedback in #job-weights-hint after clearing weights, got: " + dom.jobWeightsHint.textContent);
+  }
+  dom.jobDialog.open = false;
+
+  // 18) 手动停止实时任务重置活跃告警与双端镜像；慢速 /stop 响应（成功/失败）不得污染已启动的新任务
+  let lastPipelineRisk = null;
+  widgets.pipeline.setRiskLevel = (lvl) => { lastPipelineRisk = lvl; };
+  hook.enterLiveJobMode({ job_id: "job-stop-1", status: "running" }, {});
+  fetchRoutes["/api/jobs/job-stop-1"] = () => Promise.resolve({
+    ok: true, status: 200,
+    text: () => Promise.resolve(JSON.stringify({ job_id: "job-stop-1", status: "running", frames_processed: 8, latest_timestamp_s: 0.5 }))
+  });
+  fetchRoutes["/api/jobs/job-stop-1/alerts?since=0&limit=100"] = () => Promise.resolve({
+    ok: true, status: 200,
+    text: () => Promise.resolve(JSON.stringify({
+      alerts: [{
+        seq: 1,
+        highest_risk_level: 3,
+        timestamp_s: 0.5,
+        alert_count: 2,
+        driver_alerts: [{ risk_level: 3, veh_track_id: 1, veh_speed_kmh: 42.0, ttc_seconds: 0.9 }],
+        pedestrian_alerts: [{ risk_level: 3, ped_track_id: 2, veh_speed_kmh: 42.0, ttc_seconds: 0.9 }]
+      }]
+    }))
+  });
+  await hook.pollLiveJobState();
+  if (hook.state.liveJob.activeAlertsCount !== 2 || lastPipelineRisk !== 3 || dom.topbarRiskPill.getAttribute("data-risk") !== "3") {
+    throw new Error("Expected live alerts L3 before manual stop");
+  }
+  fetchRoutes["/api/jobs/job-stop-1/stop"] = () => Promise.resolve({
+    ok: true, status: 200,
+    text: () => Promise.resolve(JSON.stringify({ job_id: "job-stop-1", status: "stopped", frames_processed: 8, latest_timestamp_s: 0.5 }))
+  });
+  await hook.stopCurrentLiveJob();
+  if (
+    hook.state.liveJob.activeAlertsCount !== 0 ||
+    widgets.kpiActiveAlerts.val !== 0 ||
+    lastPipelineRisk !== 0 ||
+    dom.topbarRiskPill.getAttribute("data-risk") !== "0" ||
+    dom.driverTerminal.getAttribute("data-risk") !== "0" ||
+    dom.pedestrianTerminal.getAttribute("data-risk") !== "0"
+  ) {
+    throw new Error(
+      "Manual stop did not reset active alerts/mirrors: activeAlerts=" +
+      hook.state.liveJob.activeAlertsCount + " riskPill=" + dom.topbarRiskPill.getAttribute("data-risk") +
+      " pipeline=" + lastPipelineRisk
+    );
+  }
+
+  // 18b) 慢速 /stop（先 resolve 后 reject 两种场景）不能中断后续新任务 job-stop-3 / job-stop-4
+  let resolveSlowStop;
+  fetchRoutes["/api/jobs/job-stop-2/stop"] = () => new Promise((r) => { resolveSlowStop = r; });
+  fetchRoutes["/api/jobs/job-stop-2"] = () => Promise.resolve({
+    ok: true, status: 200, text: () => Promise.resolve(JSON.stringify({ job_id: "job-stop-2", status: "running", frames_processed: 3, latest_timestamp_s: 0.1 }))
+  });
+  fetchRoutes["/api/jobs/job-stop-2/alerts?since=0&limit=100"] = () => Promise.resolve({
+    ok: true, status: 200, text: () => Promise.resolve(JSON.stringify({ alerts: [] }))
+  });
+  hook.enterLiveJobMode({ job_id: "job-stop-2", status: "running" }, {});
+  const slowStopOk = hook.stopCurrentLiveJob();
+  fetchRoutes["/api/jobs/job-stop-3"] = () => Promise.resolve({
+    ok: true, status: 200, text: () => Promise.resolve(JSON.stringify({ job_id: "job-stop-3", status: "running", frames_processed: 1, latest_timestamp_s: 0.04 }))
+  });
+  fetchRoutes["/api/jobs/job-stop-3/alerts?since=0&limit=100"] = () => Promise.resolve({
+    ok: true, status: 200, text: () => Promise.resolve(JSON.stringify({ alerts: [] }))
+  });
+  hook.enterLiveJobMode({ job_id: "job-stop-3", status: "running" }, {});
+  const tokenJob3 = hook.state.liveJob.pollToken;
+  resolveSlowStop({
+    ok: true, status: 200,
+    text: () => Promise.resolve(JSON.stringify({ job_id: "job-stop-2", status: "stopped", frames_processed: 3 }))
+  });
+  await slowStopOk;
+  if (
+    hook.state.liveJob.jobId !== "job-stop-3" ||
+    hook.state.liveJob.pollToken !== tokenJob3 ||
+    dom.liveJobStatusText.textContent.indexOf("job-stop-3") < 0 ||
+    dom.liveJobStatusText.textContent.indexOf("已停止") >= 0
+  ) {
+    throw new Error("Stale /stop resolve clobbered active job-stop-3: " + dom.liveJobStatusText.textContent);
+  }
+
+  let rejectSlowStop;
+  fetchRoutes["/api/jobs/job-stop-3/stop"] = () => new Promise((_r, rej) => { rejectSlowStop = rej; });
+  const slowStopErr = hook.stopCurrentLiveJob();
+  fetchRoutes["/api/jobs/job-stop-4"] = () => Promise.resolve({
+    ok: true, status: 200, text: () => Promise.resolve(JSON.stringify({ job_id: "job-stop-4", status: "running", frames_processed: 1, latest_timestamp_s: 0.04 }))
+  });
+  fetchRoutes["/api/jobs/job-stop-4/alerts?since=0&limit=100"] = () => Promise.resolve({
+    ok: true, status: 200, text: () => Promise.resolve(JSON.stringify({ alerts: [] }))
+  });
+  hook.enterLiveJobMode({ job_id: "job-stop-4", status: "running" }, {});
+  dom.btnStopJob.disabled = true;
+  rejectSlowStop(new Error("timeout"));
+  await slowStopErr;
+  if (!dom.btnStopJob.disabled || dom.liveJobStatusText.textContent.indexOf("停止失败") >= 0) {
+    throw new Error("Stale /stop rejection mutated job-stop-4 UI: " + dom.liveJobStatusText.textContent);
+  }
+
+  // 19) Order A: 先打开 #job-dialog 再触发任务完成 toast，点击「查看档案」须关闭弹窗并把 #toast-region 移回 body
+  dom.toastRegion.children = [];
+  if (dom.toastRegion.parentNode && dom.toastRegion.parentNode !== bodyNode) {
+    bodyNode.appendChild(dom.toastRegion);
+  }
+  dom.jobDialog.open = false;
+  dom.jobDialog.returnValue = "";
+  dom.jobDialog.showModal = () => {
+    dom.jobDialog.open = true;
+  };
+  dom.jobDialog.close = () => {
+    dom.jobDialog.open = false;
+    dom.jobDialog.dispatchEvent({ type: "close" });
+  };
+  hook.setupDialog(dom.jobDialog);
+  hook.openJobDialog();
+  if (!dom.jobDialog.open || dom.toastRegion.parentNode !== dom.jobDialog) {
+    throw new Error("Order A: expected openJobDialog() to open #job-dialog and mount #toast-region inside it");
+  }
+  hook.enterLiveJobMode({ job_id: "job-done-dlg-a", status: "running" }, {});
+  fetchRoutes["/api/jobs/job-done-dlg-a"] = () => Promise.resolve({
+    ok: true, status: 200,
+    text: () => Promise.resolve(JSON.stringify({ job_id: "job-done-dlg-a", status: "completed", frames_processed: 15, latest_timestamp_s: 0.6 }))
+  });
+  fetchRoutes["/api/jobs/job-done-dlg-a/alerts?since=0&limit=100"] = () => Promise.resolve({
+    ok: true, status: 200, text: () => Promise.resolve(JSON.stringify({ alerts: [] }))
+  });
+  await hook.pollLiveJobState();
+  if (dom.toastRegion.parentNode !== dom.jobDialog) {
+    throw new Error("Order A: expected completion toast mounted inside open #job-dialog");
+  }
+  const toastItemA = dom.toastRegion.children[dom.toastRegion.children.length - 1];
+  const toastActionsA = toastItemA && toastItemA.children && toastItemA.children[1];
+  const viewHistoryBtnA = toastActionsA && toastActionsA.children && toastActionsA.children[0];
+  if (!viewHistoryBtnA || viewHistoryBtnA.textContent !== "查看档案") {
+    throw new Error("Order A: missing 查看档案 toast action button");
+  }
+  viewHistoryBtnA.dispatchEvent({ type: "click" });
+  if (dom.jobDialog.open) {
+    throw new Error("Order A: expected 查看档案 action to close open dialog");
+  }
+  if (dom.toastRegion.parentNode !== bodyNode) {
+    throw new Error("Order A: expected #toast-region restored to document.body after dialog closed");
+  }
+  if (hook.state.activeView !== "history" || dom.views.history.hidden) {
+    throw new Error("Order A: expected 查看档案 to switch to history view, activeView=" + hook.state.activeView);
+  }
+
+  // 20) Order B: 先触发任务完成 toast（挂在 document.body），再调用 openJobDialog() 打开 #job-dialog，
+  //     toastRegion 须自动迁入 #job-dialog；点击「查看档案」后关闭弹窗并迁回 document.body
+  dom.toastRegion.children = [];
+  if (dom.toastRegion.parentNode !== bodyNode) {
+    bodyNode.appendChild(dom.toastRegion);
+  }
+  dom.jobDialog.open = false;
+  hook.state.activeView = "monitor";
+  dom.views.history.hidden = true;
+  hook.enterLiveJobMode({ job_id: "job-done-dlg-b", status: "running" }, {});
+  fetchRoutes["/api/jobs/job-done-dlg-b"] = () => Promise.resolve({
+    ok: true, status: 200,
+    text: () => Promise.resolve(JSON.stringify({ job_id: "job-done-dlg-b", status: "completed", frames_processed: 18, latest_timestamp_s: 0.72 }))
+  });
+  fetchRoutes["/api/jobs/job-done-dlg-b/alerts?since=0&limit=100"] = () => Promise.resolve({
+    ok: true, status: 200, text: () => Promise.resolve(JSON.stringify({ alerts: [] }))
+  });
+  await hook.pollLiveJobState();
+  if (dom.toastRegion.parentNode !== bodyNode) {
+    throw new Error("Order B: expected completion toast initially mounted on document.body");
+  }
+  const toastItemB = dom.toastRegion.children[dom.toastRegion.children.length - 1];
+  const toastActionsB = toastItemB && toastItemB.children && toastItemB.children[1];
+  const viewHistoryBtnB = toastActionsB && toastActionsB.children && toastActionsB.children[0];
+  if (!viewHistoryBtnB || viewHistoryBtnB.textContent !== "查看档案") {
+    throw new Error("Order B: missing 查看档案 toast action button");
+  }
+  hook.openJobDialog();
+  if (!dom.jobDialog.open || dom.toastRegion.parentNode !== dom.jobDialog) {
+    throw new Error("Order B: expected openJobDialog() to migrate existing #toast-region into #job-dialog");
+  }
+  viewHistoryBtnB.dispatchEvent({ type: "click" });
+  if (dom.jobDialog.open) {
+    throw new Error("Order B: expected 查看档案 action to close #job-dialog");
+  }
+  if (dom.toastRegion.parentNode !== bodyNode) {
+    throw new Error("Order B: expected #toast-region restored to document.body after dialog closed");
+  }
+  if (hook.state.activeView !== "history" || dom.views.history.hidden) {
+    throw new Error("Order B: expected 查看档案 to switch to history view, activeView=" + hook.state.activeView);
+  }
+  hook.openDialogModal(dom.jobDialog);
+  if (!dom.jobDialog.open || dom.toastRegion.parentNode !== dom.jobDialog) {
+    throw new Error("Expected openDialogModal() to open dialog and sync toastRegion host");
+  }
+  dom.jobDialog.close();
+  if (dom.toastRegion.parentNode !== bodyNode) {
+    throw new Error("Expected dialog close listener via syncToastRegionHost() to restore toastRegion to body");
   }
   console.log("APP_JS_CONTRACTS_OK");
 }

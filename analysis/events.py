@@ -347,6 +347,8 @@ class ConflictEventTracker:
             if st.event is not None:
                 st.event.end_reason = reason
                 self._finalized.append(st.event)
-        # 连同未确认的挂起状态一起清空，防止同一实例跨段复用时
-        # 残留之前的 streak 计数导致新片段首帧误触发事件确认。
+        # 连同未确认的挂起状态与帧序/时间戳水位一并清空，防止同一实例跨段复用时
+        # 残留之前的 streak 计数或水位导致新片段首帧误触发/报错。
         self._states.clear()
+        self._last_frame_idx = None
+        self._last_timestamp_s = None

@@ -1229,6 +1229,37 @@ class TestConflictEventTracker(unittest.TestCase):
         self.assertEqual(d["kind"], "conflict")
         self.assertEqual(d["event_id"], 1)
 
+    def test_flush_resets_watermarks_for_segment_reuse(self):
+        tr = ConflictEventTracker(confirm_frames=2, cooldown_frames=2)
+        # 第一段：前 2 帧确认事件 1，并留下一条仅挂起 1 帧的未确认键 (2, 3)
+        tr.update([self._mk(1, 2, RiskLevel.LEVEL_2_CAUTION, 2.0)], 0, 0.0)
+        ann1 = tr.update(
+            [
+                self._mk(1, 2, RiskLevel.LEVEL_2_CAUTION, 2.0),
+                self._mk(2, 3, RiskLevel.LEVEL_2_CAUTION, 2.0),
+            ],
+            1,
+            0.1,
+        )
+        self.assertEqual(ann1, {(1, 2): 1})
+        tr.flush(reason="eof")
+        seg1_events = tr.pop_finalized()
+        self.assertEqual(len(seg1_events), 1)
+        self.assertEqual(seg1_events[0].event_id, 1)
+        self.assertEqual(seg1_events[0].end_reason, "eof")
+
+        # 第二段复用同一实例且从 frame_idx=0, timestamp_s=0.0 重新开始：
+        # 不得因残留水位抛错，也不得继承上一段 (2, 3) 的挂起计数。
+        ann2_a = tr.update([self._mk(2, 3, RiskLevel.LEVEL_3_CRITICAL, 1.0)], 0, 0.0)
+        self.assertEqual(ann2_a, {})
+        ann2_b = tr.update([self._mk(2, 3, RiskLevel.LEVEL_3_CRITICAL, 1.0)], 1, 0.1)
+        self.assertEqual(ann2_b, {(2, 3): 2})
+        tr.flush(reason="eof")
+        seg2_events = tr.pop_finalized()
+        self.assertEqual(len(seg2_events), 1)
+        self.assertEqual(seg2_events[0].event_id, 2)
+        self.assertEqual((seg2_events[0].start_frame, seg2_events[0].end_frame), (0, 1))
+
 
 class TestVisualization(unittest.TestCase):
     def test_visualizer_render_frame_without_error(self):

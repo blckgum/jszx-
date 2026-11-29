@@ -886,6 +886,95 @@ class TestPipelineObbAndRtspReconnect(unittest.TestCase):
             self.assertEqual(failed["stop_reason"], "exception")
             self.assertIn("publisher callback exploded", failed["error"])
 
+    def test_pipeline_rejects_oversized_timeout_and_non_path_args(self):
+        calib = _sample_calibrator()
+        for bad_timeout in (1e306, 300.1, float("inf"), True):
+            with self.assertRaises(ValueError):
+                ConflictPerceptionPipeline(calibrator=calib, live_stall_timeout_s=bad_timeout)
+
+        for bad_kw in (
+            {"weights": None},
+            {"weights": 123},
+            {"tracker_config": None},
+            {"tracker_config": 123},
+            {"object_policy_config": None},
+            {"object_policy_config": 123},
+        ):
+            with self.assertRaises(ValueError):
+                ConflictPerceptionPipeline(calibrator=calib, **bad_kw)
+
+        pipe = ConflictPerceptionPipeline(calibrator=calib)
+        with tempfile.TemporaryDirectory() as tmp:
+            for bad_src in (None, 1.5, ["a.mp4"]):
+                with self.assertRaises(ValueError):
+                    pipe.process_video(bad_src, Path(tmp) / "out")
+            for bad_out in (None, 123, True):
+                with self.assertRaises(ValueError):
+                    pipe.process_video("0", bad_out)
+
+    def test_live_drop_stale_stop_event_interrupts_stalled_read_promptly(self):
+        import threading
+        import time as time_mod
+
+        calib = _sample_calibrator()
+        good_frame = np.zeros((64, 64, 3), dtype=np.uint8)
+        release_stall = threading.Event()
+        read_count = {"n": 0}
+
+        def _stalled_read():
+            read_count["n"] += 1
+            if read_count["n"] == 1:
+                return True, good_frame
+            release_stall.wait(timeout=5.0)
+            return False, None
+
+        cap = mock.Mock()
+        cap.isOpened.return_value = True
+        cap.get.side_effect = lambda p: {
+            cv2.CAP_PROP_FPS: 25.0,
+            cv2.CAP_PROP_FRAME_WIDTH: 64.0,
+            cv2.CAP_PROP_FRAME_HEIGHT: 64.0,
+            cv2.CAP_PROP_POS_MSEC: 0.0,
+        }.get(p, 0.0)
+        cap.read.side_effect = _stalled_read
+
+        stop_evt = threading.Event()
+        fake_session = _make_fake_session_with_tracks(lambda: [])
+
+        def _on_first_frame(idx, ts, frame):
+            stop_evt.set()
+            return True
+
+        pipe = ConflictPerceptionPipeline(
+            calibrator=calib,
+            live_drop_stale_frames=True,
+            live_reconnect_attempts=0,
+            live_stall_timeout_s=30.0,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "stalled_drop"
+            t0 = time_mod.perf_counter()
+            try:
+                with (
+                    mock.patch("analysis.pipeline.cv2.VideoCapture", return_value=cap),
+                    mock.patch("analysis.pipeline.TrackingSession", return_value=fake_session),
+                ):
+                    summary = pipe.process_video(
+                        "rtsp://127.0.0.1:8554/live",
+                        out_dir,
+                        frame_callback=_on_first_frame,
+                        stop_event=stop_evt,
+                        async_publish=False,
+                    )
+            finally:
+                release_stall.set()
+            elapsed = time_mod.perf_counter() - t0
+
+        self.assertLess(elapsed, 1.5)
+        self.assertEqual(summary["status"], "ok")
+        self.assertEqual(summary["stop_reason"], "stopped")
+        self.assertEqual(summary["frames_processed"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()

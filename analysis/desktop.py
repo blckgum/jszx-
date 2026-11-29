@@ -43,6 +43,7 @@ from .service import AnalysisService, create_http_server
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_PORT_START = 8000
 DEFAULT_PORT_END = 8020
+_DESKTOP_READY_TIMEOUT_S = 3.0
 
 
 def get_app_data_dir() -> Path:
@@ -476,14 +477,21 @@ def _bind_fastapi_uvicorn_server(
                 f"端口 {DEFAULT_PORT_START}..{DEFAULT_PORT_END} 均已被占用，无法启动桌面服务"
             ) from last_exc
 
-    addr = bound_sock.getsockname()
-    bound_host = str(addr[0])
-    bound_port = int(addr[1])
-    config = uvicorn.Config(app, host=bound_host, port=bound_port, log_level="warning")
-    uvi_server = uvicorn.Server(config)
-    # 桌面宿主在后台线程托管 HTTP 服务，禁止 uvicorn 抢占主线程信号处理。
-    uvi_server.install_signal_handlers = lambda: None  # type: ignore[method-assign]
-    return _UvicornDesktopServerAdapter(uvi_server, bound_sock, bound_host, bound_port)
+    try:
+        addr = bound_sock.getsockname()
+        bound_host = str(addr[0])
+        bound_port = int(addr[1])
+        config = uvicorn.Config(app, host=bound_host, port=bound_port, log_level="warning")
+        uvi_server = uvicorn.Server(config)
+        # 桌面宿主在后台线程托管 HTTP 服务，禁止 uvicorn 抢占主线程信号处理。
+        uvi_server.install_signal_handlers = lambda: None  # type: ignore[method-assign]
+        return _UvicornDesktopServerAdapter(uvi_server, bound_sock, bound_host, bound_port)
+    except BaseException:
+        try:
+            bound_sock.close()
+        except OSError:
+            pass
+        raise
 
 
 def run_desktop(
@@ -572,18 +580,45 @@ def run_desktop(
                 display_host = "127.0.0.1" if bound_host in ("0.0.0.0", "::", "") else bound_host
                 url = f"http://{display_host}:{bound_port}/"
 
+                server_exited = threading.Event()
+                server_error: List[BaseException] = []
+
+                def _serve_forever_guarded() -> None:
+                    try:
+                        server.serve_forever()
+                    except BaseException as exc:  # noqa: BLE001 - 捕获后台服务线程异常以免主线程假死
+                        server_error.append(exc)
+                    finally:
+                        server_exited.set()
+
                 server_thread = threading.Thread(
-                    target=server.serve_forever,
+                    target=_serve_forever_guarded,
                     name="CampusMotionDesktopHTTP",
                     daemon=True,
                 )
                 server_thread.start()
 
-                ready_deadline = time.monotonic() + 3.0
+                ready_deadline = time.monotonic() + _DESKTOP_READY_TIMEOUT_S
+                health_ok = False
                 while time.monotonic() < ready_deadline:
-                    if _is_health_ok(url, timeout_s=0.3):
+                    if server_exited.is_set():
                         break
-                    time.sleep(0.025)
+                    if _is_health_ok(url, timeout_s=0.3):
+                        health_ok = True
+                        break
+                    if server_exited.wait(timeout=0.025):
+                        break
+
+                if not health_ok:
+                    if server_error:
+                        raise RuntimeError(
+                            f"桌面 HTTP 服务启动失败: {server_error[0]}"
+                        ) from server_error[0]
+                    if server_exited.is_set():
+                        raise RuntimeError("桌面 HTTP 服务在就绪前意外退出")
+                    raise RuntimeError(
+                        f"桌面 HTTP 服务在 {_DESKTOP_READY_TIMEOUT_S:.1f}s 内未就绪: {url}"
+                    )
 
                 _write_instance_file(
                     instance_path,

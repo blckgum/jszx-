@@ -45,8 +45,11 @@ from .calibration import RoadCalibrator
 from .conflict import RiskLevel
 from .pipeline import (
     ConflictPerceptionPipeline,
+    _clamp_read_timeout_ms,
     _configure_live_capture_timeouts,
     _shrink_capture_buffer,
+    _validate_live_stall_timeout_s,
+    _validate_nonempty_path,
     parse_video_source,
 )
 from .policy import DEFAULT_OBJECT_POLICY_CONFIG
@@ -295,7 +298,7 @@ class LatestFrameCapture:
             _shrink_capture_buffer(self._cap)
             _configure_live_capture_timeouts(
                 self._cap,
-                read_timeout_ms=max(1000, int(round(float(read_timeout_s) * 1000))),
+                read_timeout_ms=_clamp_read_timeout_ms(float(read_timeout_s)),
             )
 
         self._read_timeout_s = float(read_timeout_s)
@@ -375,7 +378,12 @@ class LatestFrameCapture:
                 except Exception:
                     pass
 
-    def read_with_pts(self, timeout_s: Optional[float] = None) -> tuple[bool, Any, float]:
+    def read_with_pts(
+        self,
+        timeout_s: Optional[float] = None,
+        *,
+        stop_event: Optional[threading.Event] = None,
+    ) -> tuple[bool, Any, float]:
         """原子获取最新可用帧及捕获时刻匹配的 PTS(ms)；无可读帧时返回 (False, None, nan)。"""
         if timeout_s is None:
             wait_limit = self._read_timeout_s
@@ -383,17 +391,29 @@ class LatestFrameCapture:
             if not _is_finite_real(timeout_s) or float(timeout_s) <= 0.0:
                 raise ValueError("timeout_s 必须为有限正数")
             wait_limit = float(timeout_s)
+        if stop_event is not None and not callable(getattr(stop_event, "is_set", None)):
+            raise ValueError("stop_event 必须提供 is_set() 方法或为 None")
 
         deadline = time.monotonic() + wait_limit
         with self._cond:
-            while not self._has_unread and not self._ended and not self._stop_event.is_set():
+            while (
+                not self._has_unread
+                and not self._ended
+                and not self._stop_event.is_set()
+                and not (stop_event is not None and stop_event.is_set())
+            ):
                 remaining = deadline - time.monotonic()
                 if remaining <= 0.0:
                     return False, None, float("nan")
-                self._cond.wait(timeout=remaining)
+                slice_timeout = min(remaining, 0.25) if stop_event is not None else remaining
+                self._cond.wait(timeout=slice_timeout)
 
             # 优先交付已捕获的最后一帧，确保有限测试流末尾不会漏掉最新帧。
-            if self._has_unread and not self._stop_event.is_set():
+            if (
+                self._has_unread
+                and not self._stop_event.is_set()
+                and not (stop_event is not None and stop_event.is_set())
+            ):
                 frame = self._latest_frame
                 pts_ms = self._latest_pts_ms
                 self._latest_frame = None
@@ -403,9 +423,14 @@ class LatestFrameCapture:
                 return True, frame, pts_ms
             return False, None, float("nan")
 
-    def read(self, timeout_s: Optional[float] = None) -> tuple[bool, Any]:
+    def read(
+        self,
+        timeout_s: Optional[float] = None,
+        *,
+        stop_event: Optional[threading.Event] = None,
+    ) -> tuple[bool, Any]:
         """获取最新可用帧；若尚无新帧则在超时范围内阻塞等待，已结束且无未读帧时返回 (False, None)。"""
-        ok, frame, _ = self.read_with_pts(timeout_s=timeout_s)
+        ok, frame, _ = self.read_with_pts(timeout_s=timeout_s, stop_event=stop_event)
         return ok, frame
 
     def get(self, prop_id: int) -> Any:
@@ -1346,6 +1371,8 @@ class AnalysisService:
             raise ValueError("demo 必须是布尔值")
         if type(allow_legacy_calib) is not bool:
             raise ValueError("allow_legacy_calib 必须是布尔值")
+        if calib_path is not None:
+            _validate_nonempty_path(calib_path, "calib_path")
         if calibrator is not None:
             if not isinstance(calibrator, RoadCalibrator):
                 raise ValueError("calibrator 必须是 RoadCalibrator 实例")
@@ -1353,8 +1380,6 @@ class AnalysisService:
 
         target_path: Optional[Path] = None
         if calib_path is not None:
-            if is_blank_path(calib_path) or type(calib_path) is bool:
-                raise ValueError("calib_path 不能为空")
             target_path = Path(calib_path).expanduser().resolve()
         elif self.default_calib.is_file():
             target_path = self.default_calib
@@ -1473,25 +1498,27 @@ class AnalysisService:
             or live_reconnect_delay_s < 0
         ):
             raise ValueError("live_reconnect_delay_s 必须为有限非负数")
-        if (
-            type(live_stall_timeout_s) not in (int, float)
-            or not math.isfinite(live_stall_timeout_s)
-            or live_stall_timeout_s <= 0
-        ):
-            raise ValueError("live_stall_timeout_s 必须为有限正数")
+        _validate_live_stall_timeout_s(live_stall_timeout_s)
         if record_video is not None and type(record_video) is not bool:
             raise ValueError("record_video 必须是布尔值或 None")
         if device is not None and (not isinstance(device, str) or not device.strip()):
             raise ValueError("device 必须为非空字符串或 None")
-        if output_dir is not None and (is_blank_path(output_dir) or type(output_dir) is bool):
-            raise ValueError("output_dir 不能为空")
+        if output_dir is not None:
+            _validate_nonempty_path(output_dir, "output_dir")
+        _validate_nonempty_path(tracker_config, "tracker_config")
+        _validate_nonempty_path(object_policy_config, "object_policy_config")
 
         # 未显式指定权重时按"用户保存 > 自动发现 > 仓库默认"解析，让打包后的程序
         # 只要用户设置过一次就能复用；全都缺失时退回仓库默认路径，由模型加载层报错。
         resolved_weights = weights
-        if resolved_weights is None or (
-            isinstance(resolved_weights, str) and is_blank_path(resolved_weights)
-        ):
+        if resolved_weights is not None:
+            if not isinstance(resolved_weights, (str, os.PathLike)) or not isinstance(
+                os.fspath(resolved_weights), str
+            ):
+                raise ValueError("weights 必须为路径字符串、PathLike 或 None")
+            if is_blank_path(resolved_weights):
+                resolved_weights = None
+        if resolved_weights is None:
             resolved_weights = self.resolve_default_weights() or str(DEFAULT_WEIGHTS)
         weights = str(resolved_weights)
 
@@ -2494,7 +2521,11 @@ def create_http_server(
             if content_len == 0:
                 return {}
             raw = self.rfile.read(content_len)
-            data = json.loads(raw.decode("utf-8"), parse_constant=_reject_json_constant)
+            try:
+                text = raw.decode("utf-8")
+            except UnicodeDecodeError:
+                raise ValueError("请求体必须是有效的 UTF-8 编码") from None
+            data = json.loads(text, parse_constant=_reject_json_constant)
             _reject_non_finite_tree(data, "request_body")
             if not isinstance(data, dict):
                 raise ValueError("请求体必须是 JSON 对象")
@@ -2913,12 +2944,42 @@ def create_fastapi_app(service: Optional[AnalysisService] = None):
         raise HTTPException(status_code=500, detail=f"{type(exc).__name__}: {exc}") from None
 
     async def _read_fastapi_json(request: Request) -> dict:
-        raw = await request.body()
-        if len(raw) > 1_048_576:
-            raise ValueError("请求体大小超出允许范围")
-        if not raw:
+        max_bytes = 1_048_576
+        headers = getattr(request, "headers", None)
+        raw_len = None
+        if headers is not None:
+            raw_len = headers.get("content-length")
+            if raw_len is None:
+                raw_len = headers.get("Content-Length")
+        if raw_len is not None:
+            if type(raw_len) is bool:
+                raise ValueError("无效的 Content-Length 请求头")
+            try:
+                content_len = int(raw_len)
+            except ValueError:
+                raise ValueError("无效的 Content-Length 请求头") from None
+            if content_len < 0 or content_len > max_bytes:
+                raise ValueError("请求体大小超出允许范围")
+            if content_len == 0:
+                return {}
+
+        chunks: List[bytes] = []
+        total_bytes = 0
+        async for chunk in request.stream():
+            if not chunk:
+                continue
+            total_bytes += len(chunk)
+            if total_bytes > max_bytes:
+                raise ValueError("请求体大小超出允许范围")
+            chunks.append(chunk)
+        if not chunks:
             return {}
-        body = json.loads(raw.decode("utf-8"), parse_constant=_reject_json_constant)
+        raw = b"".join(chunks)
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            raise ValueError("请求体必须是有效的 UTF-8 编码") from None
+        body = json.loads(text, parse_constant=_reject_json_constant)
         _reject_non_finite_tree(body, "request_body")
         if not isinstance(body, dict):
             raise ValueError("请求体必须是 JSON 对象")

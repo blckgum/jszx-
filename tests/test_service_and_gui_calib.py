@@ -145,6 +145,38 @@ class TestLatestFrameCaptureAndDualAlerts(unittest.TestCase):
         with self.assertRaises(ValueError):
             LatestFrameCapture(fake_cap, read_timeout_s=0.0)
 
+    def test_latest_frame_capture_read_with_pts_respects_external_stop_event(self):
+        release_cap = threading.Event()
+
+        def _blocked_read():
+            release_cap.wait(timeout=5.0)
+            return False, None
+
+        fake_cap = mock.Mock()
+        fake_cap.isOpened.return_value = True
+        fake_cap.get.return_value = 25.0
+        fake_cap.read.side_effect = _blocked_read
+
+        ext_stop = threading.Event()
+        lfc = LatestFrameCapture(fake_cap, read_timeout_s=10.0)
+        timer = threading.Timer(0.05, ext_stop.set)
+        timer.start()
+        try:
+            with self.assertRaises(ValueError):
+                lfc.read_with_pts(timeout_s=1.0, stop_event=123)  # type: ignore[arg-type]
+            t0 = time.perf_counter()
+            ok, frame, pts = lfc.read_with_pts(timeout_s=10.0, stop_event=ext_stop)
+            elapsed = time.perf_counter() - t0
+        finally:
+            timer.cancel()
+            release_cap.set()
+            lfc.release()
+
+        self.assertFalse(ok)
+        self.assertIsNone(frame)
+        self.assertTrue(np.isnan(pts))
+        self.assertLess(elapsed, 1.5)
+
     def test_format_dual_end_alerts_splits_driver_and_pedestrian(self):
         safe_c = ConflictAssessment(
             veh_track_id=1,
@@ -1271,6 +1303,15 @@ class TestPipelineCtrvAnchorAndLiveDropIntegration(unittest.TestCase):
                     {"source": "demo.mp4", "demo": True, "conf": True},
                     {"source": "demo.mp4", "demo": True, "device": True},
                     {"source": "demo.mp4", "demo": True, "device": "   "},
+                    {"source": "0", "demo": True, "live_stall_timeout_s": 1e306},
+                    {"source": "0", "demo": True, "live_stall_timeout_s": 300.1},
+                    {"source": "0", "demo": True, "object_policy_config": None},
+                    {"source": "0", "demo": True, "tracker_config": None},
+                    {"source": "0", "demo": True, "weights": 123},
+                    {"source": "0", "demo": True, "output_dir": 123},
+                    {"source": "0", "demo": True, "calib_path": 123},
+                    {"source": None, "demo": True},
+                    {"source": 1.5, "demo": True},
                 ):
                     bad_req = Request(
                         f"{base_url}/api/jobs",
@@ -1281,6 +1322,17 @@ class TestPipelineCtrvAnchorAndLiveDropIntegration(unittest.TestCase):
                     with self.assertRaises(HTTPError) as bad_ctx:
                         urlopen(bad_req, timeout=5)
                     self.assertEqual(bad_ctx.exception.code, 400)
+
+                # 非法 UTF-8 请求体在 stdlib 后端也应返回 HTTP 400 而非 500
+                bad_utf8_req = Request(
+                    f"{base_url}/api/jobs",
+                    data=b'{"source": "\xff\xfe"}',
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                with self.assertRaises(HTTPError) as utf8_ctx:
+                    urlopen(bad_utf8_req, timeout=5)
+                self.assertEqual(utf8_ctx.exception.code, 400)
             finally:
                 server.shutdown()
                 server.server_close()
@@ -1995,7 +2047,14 @@ class TestSettingsStoreAndWeightResolution(unittest.TestCase):
                 {"imgsz": 0},
                 {"zone_margin_m": -0.5},
                 {"live_stall_timeout_s": 0},
+                {"live_stall_timeout_s": 1e306},
+                {"live_stall_timeout_s": 301.0},
                 {"record_video": "yes"},
+                {"output_dir": 123},
+                {"calib_path": 123},
+                {"weights": 123},
+                {"tracker_config": None},
+                {"object_policy_config": None},
             ):
                 with self.assertRaises(ValueError):
                     svc.start_job(
@@ -2019,7 +2078,7 @@ class TestSettingsStoreAndWeightResolution(unittest.TestCase):
         self.assertEqual(pipe.get_frame_snapshot(0)["label"], "F0")
         self.assertEqual(pipe.get_frame_snapshot(1)["label"], "F1")
 
-        # 校验 FastAPI POST /api/jobs 对 >1MB 请求体的拒绝
+        # 校验 FastAPI POST /api/jobs 对 >1MB Content-Length、chunked 流式超限及非法 UTF-8 的 400 拒绝
         registered = []
 
         class _FakeFastAPI:
@@ -2062,15 +2121,144 @@ class TestSettingsStoreAndWeightResolution(unittest.TestCase):
                 create_fastapi_app(svc)
             post_job = next(fn for m, p, fn in registered if m == "POST" and p == "/api/jobs")
 
-            class _HugeReq:
-                async def body(self):
-                    return b"{" + b"a" * 1_048_600 + b"}"
-
             import asyncio
 
+            # 1) 声明了超大或非法 Content-Length 时应在读取 stream 前立即拒绝
+            class _OversizedHeaderReq:
+                def __init__(self, cl_value):
+                    self.headers = {"content-length": cl_value}
+
+                async def stream(self):
+                    raise AssertionError("超限或非法 Content-Length 不得读取请求流")
+                    yield b""  # pragma: no cover
+
+            for bad_cl in ("1048577", "-1", "not-an-int"):
+                with self.assertRaises(_FakeHTTPExc) as exc_ctx:
+                    asyncio.run(post_job(_OversizedHeaderReq(bad_cl)))
+                self.assertEqual(exc_ctx.exception.status_code, 400)
+
+            # 2) 无 Content-Length（chunked）时应在累计超过 1MB 的那一块立即中断
+            class _ChunkedHugeReq:
+                headers = {}
+
+                async def stream(self):
+                    yield b"{" + b"a" * 600_000
+                    yield b"b" * 500_000
+                    raise AssertionError("超过 1MB 后不得继续拉取后续分块")
+
             with self.assertRaises(_FakeHTTPExc) as exc_ctx:
-                asyncio.run(post_job(_HugeReq()))
+                asyncio.run(post_job(_ChunkedHugeReq()))
             self.assertEqual(exc_ctx.exception.status_code, 400)
+
+            # 3) 非法 UTF-8 字节应返回 400
+            class _BadUtf8Req:
+                headers = {"content-length": "16"}
+
+                async def stream(self):
+                    yield b'{"source":"\xff"}'
+
+            with self.assertRaises(_FakeHTTPExc) as exc_ctx:
+                asyncio.run(post_job(_BadUtf8Req()))
+            self.assertEqual(exc_ctx.exception.status_code, 400)
+
+    def test_run_desktop_fails_fast_on_crash_or_timeout_and_closes_socket(self):
+        from analysis import desktop
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            calib = _sample_calibrator()
+            calib_file = root / "calib.yaml"
+            calib.to_yaml(calib_file)
+            runs_root = root / "runs"
+
+            # 1) 后台服务线程启动即崩溃：必须快速退出、抛 RuntimeError、不写 instance.json、不打开浏览器
+            app_dir_crash = root / "app_crash"
+            crash_srv = mock.Mock()
+            crash_srv.server_address = ("127.0.0.1", 59991)
+            crash_srv.serve_forever.side_effect = RuntimeError("uvicorn crashed on startup")
+
+            with (
+                mock.patch("analysis.desktop._bind_server_with_port_scan", return_value=crash_srv),
+                mock.patch("analysis.desktop._is_health_ok", return_value=False),
+                mock.patch("analysis.desktop._open_url") as m_open_crash,
+            ):
+                t0 = time.perf_counter()
+                with self.assertRaisesRegex(RuntimeError, "uvicorn crashed on startup"):
+                    desktop.run_desktop(
+                        runs_root=runs_root,
+                        default_calib=calib_file,
+                        app_data_dir=app_dir_crash,
+                    )
+                elapsed = time.perf_counter() - t0
+
+            self.assertLess(elapsed, 1.5)
+            self.assertFalse((app_dir_crash / "instance.json").exists())
+            crash_srv.server_close.assert_called_once()
+            m_open_crash.assert_not_called()
+            log_crash = (app_dir_crash / "desktop.log").read_text(encoding="utf-8")
+            self.assertNotIn("listening at", log_crash)
+
+            # 2) /api/health 在 3.0s 窗口内始终未就绪：必须关闭服务、抛 RuntimeError、不写 instance.json
+            app_dir_timeout = root / "app_timeout"
+            release_hang = threading.Event()
+            hang_srv = mock.Mock()
+            hang_srv.server_address = ("127.0.0.1", 59992)
+            hang_srv.serve_forever.side_effect = lambda: release_hang.wait(timeout=5.0)
+            hang_srv.shutdown.side_effect = release_hang.set
+
+            with (
+                mock.patch("analysis.desktop._DESKTOP_READY_TIMEOUT_S", 0.15),
+                mock.patch("analysis.desktop._bind_server_with_port_scan", return_value=hang_srv),
+                mock.patch("analysis.desktop._is_health_ok", return_value=False),
+                mock.patch("analysis.desktop._open_url") as m_open_to,
+            ):
+                with self.assertRaisesRegex(RuntimeError, "未就绪"):
+                    desktop.run_desktop(
+                        runs_root=runs_root,
+                        default_calib=calib_file,
+                        app_data_dir=app_dir_timeout,
+                    )
+
+            self.assertFalse((app_dir_timeout / "instance.json").exists())
+            hang_srv.shutdown.assert_called()
+            hang_srv.server_close.assert_called_once()
+            m_open_to.assert_not_called()
+            log_to = (app_dir_timeout / "desktop.log").read_text(encoding="utf-8")
+            self.assertNotIn("listening at", log_to)
+
+            # 3) _bind_fastapi_uvicorn_server 在 Config/Server 初始化失败时必须释放预绑定 socket
+            svc = AnalysisService(runs_root=runs_root, default_calib=calib_file)
+            fake_sock = mock.Mock()
+            fake_sock.getsockname.return_value = ("127.0.0.1", 59993)
+
+            fake_uvicorn = types.ModuleType("uvicorn")
+            fake_uvicorn.Config = mock.Mock(side_effect=RuntimeError("bad uvicorn config"))
+            fake_uvicorn.Server = mock.Mock()
+            fake_fastapi = types.ModuleType("fastapi")
+            fake_fastapi.FastAPI = mock.Mock()
+            fake_fastapi.HTTPException = RuntimeError
+            fake_fastapi.Request = object
+            fake_fastapi.WebSocket = object
+            fake_fastapi.WebSocketDisconnect = RuntimeError
+            fake_responses = types.ModuleType("fastapi.responses")
+            fake_responses.Response = dict
+            fake_responses.StreamingResponse = dict
+
+            with (
+                mock.patch.dict(
+                    sys.modules,
+                    {
+                        "uvicorn": fake_uvicorn,
+                        "fastapi": fake_fastapi,
+                        "fastapi.responses": fake_responses,
+                    },
+                ),
+                mock.patch("analysis.desktop.socket.socket", return_value=fake_sock),
+                mock.patch("analysis.desktop._is_tcp_port_in_use", return_value=False),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "bad uvicorn config"):
+                    desktop._bind_fastapi_uvicorn_server(svc, "127.0.0.1", 59993)
+            fake_sock.close.assert_called_once()
 
 
 if __name__ == "__main__":

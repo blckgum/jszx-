@@ -583,16 +583,9 @@
     if (!dialog) return;
     dialog.addEventListener("close", function () {
       dialog.returnValue = "";
-      if (
-        dom.toastRegion &&
-        dom.toastRegion.parentNode === dialog &&
-        document.body &&
-        typeof document.body.appendChild === "function"
-      ) {
-        document.body.appendChild(dom.toastRegion);
-      }
+      syncToastRegionHost();
     });
-    if (!("closedBy" in HTMLDialogElement.prototype)) {
+    if (typeof HTMLDialogElement !== "undefined" && !("closedBy" in HTMLDialogElement.prototype)) {
       var pressedOutside = false;
       dialog.addEventListener("pointerdown", function (ev) {
         if (ev.target !== dialog) {
@@ -2203,6 +2196,27 @@
     }
   }
 
+  function clearLiveActiveAlerts(timestampS, options) {
+    var keepMinTtc = Boolean(options && options.keepMinTtc);
+    state.liveJob.activeAlertsCount = 0;
+    if (widgets.kpiActiveAlerts) {
+      widgets.kpiActiveAlerts.setValue(0);
+    }
+    if (!keepMinTtc && widgets.kpiMinTtc) {
+      widgets.kpiMinTtc.setValue(null);
+    }
+    updateRiskPill(0);
+    if (widgets.pipeline) {
+      widgets.pipeline.setRiskLevel(0);
+    }
+    updateDualEndMirrors({
+      riskLevel: 0,
+      timestampS: typeof timestampS === "number" && Number.isFinite(timestampS) ? timestampS : 0,
+      driverAlerts: [],
+      pedestrianAlerts: []
+    });
+  }
+
   function stopLiveJobPolling(options) {
     state.liveJob.pollToken += 1;
     if (!(options && options.preserveFrame)) {
@@ -2212,6 +2226,35 @@
       window.clearTimeout(state.liveJob.pollTimerId);
       state.liveJob.pollTimerId = null;
     }
+  }
+
+  function stopCurrentLiveJob() {
+    var jobId = state.liveJob.jobId;
+    if (!jobId || state.mode !== "live") return Promise.resolve();
+    if (dom.btnStopJob) {
+      dom.btnStopJob.disabled = true;
+    }
+    return fetchJson("/api/jobs/" + encodeURIComponent(jobId) + "/stop", { method: "POST" })
+      .then(function (job) {
+        if (state.mode !== "live" || state.liveJob.jobId !== jobId) return;
+        if (dom.liveJobStatusText) {
+          dom.liveJobStatusText.textContent =
+            "作业 " + job.job_id + " · 已停止 (" + job.status + " · " + (job.frames_processed || 0) + " 帧)";
+        }
+        clearLiveActiveAlerts(job && typeof job.latest_timestamp_s === "number" ? job.latest_timestamp_s : 0);
+        stopLiveJobPolling({ preserveFrame: true });
+        loadRunsList();
+      })
+      .catch(function (err) {
+        if (state.mode !== "live" || state.liveJob.jobId !== jobId) return;
+        if (dom.btnStopJob) {
+          dom.btnStopJob.disabled = false;
+        }
+        if (dom.liveJobStatusText) {
+          dom.liveJobStatusText.textContent = "停止失败: " + err.message;
+        }
+        showToast("停止失败: " + err.message);
+      });
   }
 
   function enterLiveJobMode(job, submittedConfig) {
@@ -2426,24 +2469,13 @@
         } else {
           state.liveJob.quietPolls += 1;
           if ((isDone || state.liveJob.quietPolls >= 3) && state.liveJob.activeAlertsCount > 0) {
-            state.liveJob.activeAlertsCount = 0;
-            widgets.kpiActiveAlerts.setValue(0);
-            if (!hasTwinSnap) {
-              widgets.kpiMinTtc.setValue(null);
-            }
-            updateRiskPill(0);
-            if (widgets.pipeline) widgets.pipeline.setRiskLevel(0);
-            updateDualEndMirrors({
-              riskLevel: 0,
-              timestampS: statusObj.latest_timestamp_s || 0,
-              driverAlerts: [],
-              pedestrianAlerts: []
-            });
+            clearLiveActiveAlerts(statusObj.latest_timestamp_s || 0, { keepMinTtc: hasTwinSnap });
           }
         }
 
         if (isDone) {
           finished = true;
+          clearLiveActiveAlerts(statusObj.latest_timestamp_s || 0, { keepMinTtc: hasTwinSnap });
           if (!hasTwinSnap && statusObj.summary && typeof statusObj.summary.max_observed_speed_kmh === "number") {
             widgets.kpiMaxSpeed.setValue(statusObj.summary.max_observed_speed_kmh);
           }
@@ -2466,6 +2498,7 @@
                 {
                   label: "查看档案",
                   onClick: function () {
+                    closeOpenDialogs();
                     switchView("history");
                     loadRunsList();
                   }
@@ -2490,18 +2523,52 @@
       });
   }
 
-  function showToast(text, action) {
-    if (!dom.toastRegion || !text) return;
-    var openDialog = typeof document.querySelector === "function" ? document.querySelector("dialog[open]") : null;
-    if (openDialog && typeof openDialog.appendChild === "function") {
-      if (dom.toastRegion.parentNode !== openDialog) {
-        openDialog.appendChild(dom.toastRegion);
-      }
-    } else if (document.body && typeof document.body.appendChild === "function") {
-      if (dom.toastRegion.parentNode !== document.body) {
-        document.body.appendChild(dom.toastRegion);
+  function syncToastRegionHost(preferredDialog) {
+    if (!dom.toastRegion) return;
+    var target = null;
+    if (preferredDialog && preferredDialog.open && typeof preferredDialog.appendChild === "function") {
+      target = preferredDialog;
+    } else if (typeof document.querySelectorAll === "function") {
+      var openDialogs = document.querySelectorAll("dialog[open]");
+      if (openDialogs && openDialogs.length > 0) {
+        var lastDialog = openDialogs[openDialogs.length - 1];
+        if (lastDialog && typeof lastDialog.appendChild === "function") {
+          target = lastDialog;
+        }
       }
     }
+    if (!target && document.body && typeof document.body.appendChild === "function") {
+      target = document.body;
+    }
+    if (target && dom.toastRegion.parentNode !== target) {
+      target.appendChild(dom.toastRegion);
+    }
+  }
+
+  function openDialogModal(dialog) {
+    if (!dialog) return;
+    if (!dialog.open && typeof dialog.showModal === "function") {
+      dialog.showModal();
+    }
+    syncToastRegionHost(dialog);
+  }
+
+  function closeOpenDialogs() {
+    if (typeof document.querySelectorAll === "function") {
+      document.querySelectorAll("dialog[open]").forEach(function (d) {
+        if (typeof d.close === "function") {
+          d.close();
+        } else {
+          d.removeAttribute("open");
+        }
+      });
+    }
+    syncToastRegionHost();
+  }
+
+  function showToast(text, action) {
+    if (!dom.toastRegion || !text) return;
+    syncToastRegionHost();
     while (dom.toastRegion.children.length >= 4) {
       dom.toastRegion.removeChild(dom.toastRegion.firstChild);
     }
@@ -3230,9 +3297,7 @@
       dom.lightboxDownload.href = url;
       dom.lightboxDownload.setAttribute("download", (runId ? runId + "_" : "") + (name || "chart.png"));
     }
-    if (!dom.chartLightboxDialog.open) {
-      dom.chartLightboxDialog.showModal();
-    }
+    openDialogModal(dom.chartLightboxDialog);
   }
 
   function generateHistoryCharts() {
@@ -3292,9 +3357,7 @@
       dom.confirmDeleteError.hidden = true;
       dom.confirmDeleteError.textContent = "";
     }
-    if (!dom.confirmDeleteDialog.open) {
-      dom.confirmDeleteDialog.showModal();
-    }
+    openDialogModal(dom.confirmDeleteDialog);
   }
 
   function confirmDeleteRun() {
@@ -4101,9 +4164,7 @@
       dom.jobWeightsHint.textContent = "";
       dom.jobWeightsHint.hidden = true;
     }
-    if (!dom.jobDialog.open) {
-      dom.jobDialog.showModal();
-    }
+    openDialogModal(dom.jobDialog);
     loadPresets();
     loadSystemInfo();
   }
@@ -4360,9 +4421,7 @@
     });
 
     $("mobile-nav-open-btn").addEventListener("click", function () {
-      if (!dom.mobileNavDialog.open) {
-        dom.mobileNavDialog.showModal();
-      }
+      openDialogModal(dom.mobileNavDialog);
     });
 
     $("mobile-nav-close").addEventListener("click", function () {
@@ -4477,27 +4536,7 @@
       renderReplayFrame(idx);
     });
 
-    dom.btnStopJob.addEventListener("click", function () {
-      var jobId = state.liveJob.jobId;
-      if (!jobId) return;
-      dom.btnStopJob.disabled = true;
-      fetchJson("/api/jobs/" + encodeURIComponent(jobId) + "/stop", { method: "POST" })
-        .then(function (job) {
-          if (dom.liveJobStatusText) {
-            dom.liveJobStatusText.textContent =
-              "作业 " + job.job_id + " · 已停止 (" + job.status + " · " + (job.frames_processed || 0) + " 帧)";
-          }
-          stopLiveJobPolling({ preserveFrame: true });
-          loadRunsList();
-        })
-        .catch(function (err) {
-          dom.btnStopJob.disabled = false;
-          if (dom.liveJobStatusText) {
-            dom.liveJobStatusText.textContent = "停止失败: " + err.message;
-          }
-          showToast("停止失败: " + err.message);
-        });
-    });
+    dom.btnStopJob.addEventListener("click", stopCurrentLiveJob);
 
     if (dom.simSpeedModel) {
       dom.simSpeedModel.addEventListener("change", function () {
@@ -4809,10 +4848,15 @@
       widgets: widgets,
       monitorIsland: monitorIsland,
       initDomRefs: initDomRefs,
+      setupDialog: setupDialog,
       applyTheme: applyTheme,
       syncMonitorIslandTheme: syncMonitorIslandTheme,
       bindEvents: bindEvents,
       showToast: showToast,
+      syncToastRegionHost: syncToastRegionHost,
+      openDialogModal: openDialogModal,
+      openJobDialog: openJobDialog,
+      closeOpenDialogs: closeOpenDialogs,
       applySystemInfo: applySystemInfo,
       loadSystemInfo: loadSystemInfo,
       saveDefaultWeights: saveDefaultWeights,
@@ -4837,6 +4881,8 @@
       enterLiveJobMode: enterLiveJobMode,
       pollLiveJobState: pollLiveJobState,
       stopLiveJobPolling: stopLiveJobPolling,
+      clearLiveActiveAlerts: clearLiveActiveAlerts,
+      stopCurrentLiveJob: stopCurrentLiveJob,
       resetCalibValidationBadge: resetCalibValidationBadge,
       extractCalibrationFrame: extractCalibrationFrame,
       previewCalibration: previewCalibration,

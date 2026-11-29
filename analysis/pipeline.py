@@ -12,6 +12,7 @@ from __future__ import annotations
 import csv
 import json
 import math
+import os
 import statistics
 import threading
 import time
@@ -47,6 +48,38 @@ from .provenance import collect_provenance
 from .speed import SpeedEstimator, SpeedReading
 from .stitching import TrackletStitcher
 from .visualization import EnhancedConflictVisualizer, trajectory_color
+
+
+MAX_LIVE_STALL_TIMEOUT_S = 300.0
+
+
+def _clamp_read_timeout_ms(timeout_s: float) -> int:
+    """将秒级读帧超时安全换算为 [1000, 300000] 毫秒整数，避免极端浮点触发 OverflowError。"""
+    bounded_s = min(float(timeout_s), MAX_LIVE_STALL_TIMEOUT_S)
+    return min(300_000, max(1000, int(round(bounded_s * 1000.0))))
+
+
+def _validate_live_stall_timeout_s(value: object) -> float:
+    """校验 live_stall_timeout_s 落在 (0, 300] 有限区间，避免底层超时溢出或无界阻塞。"""
+    if (
+        type(value) not in (int, float)
+        or not math.isfinite(value)
+        or not (0.0 < value <= MAX_LIVE_STALL_TIMEOUT_S)
+    ):
+        raise ValueError(
+            f"live_stall_timeout_s 必须在 (0, {int(MAX_LIVE_STALL_TIMEOUT_S)}] 秒区间内"
+        )
+    return float(value)
+
+
+def _validate_nonempty_path(value: object, label: str) -> str | os.PathLike:
+    """校验非空路径参数，拒绝 None/数字/布尔/空白串，防止 Path(...) 抛出 TypeError。"""
+    if not isinstance(value, (str, os.PathLike)):
+        raise ValueError(f"{label} 必须为非空路径字符串或 PathLike")
+    fspath = os.fspath(value)
+    if not isinstance(fspath, str) or not fspath.strip():
+        raise ValueError(f"{label} 不能为空")
+    return value
 
 
 def is_live_source(source: str | int | Path | None) -> bool:
@@ -98,8 +131,11 @@ def parse_video_source(video_path: str | int | Path) -> tuple[int | str, str, bo
         if lower.startswith(LIVE_STREAM_PREFIXES):
             # 传给 VideoCapture 的保留原始认证 URL 以便拉流；写入摘要与日志的则脱敏账号密码。
             return stripped, redact_stream_url(stripped), True
-    # 拦截纯空白 PathLike（如 Path("   ")），防止 Windows 下退化为当前目录 '.'。
-    if is_blank_path(video_path):
+    elif not isinstance(video_path, os.PathLike):
+        raise ValueError("视频输入源必须是路径字符串、PathLike 或非负整数摄像头索引")
+    # 拦截纯空白 PathLike（如 Path("   ")）或非 str __fspath__，防止 Windows 下退化为当前目录 '.'。
+    fspath = os.fspath(video_path)
+    if not isinstance(fspath, str) or is_blank_path(video_path):
         raise ValueError("视频输入源不能为空")
     resolved = Path(video_path).expanduser().resolve()
     return str(resolved), str(resolved), False
@@ -314,13 +350,10 @@ class ConflictPerceptionPipeline:
             or parking_zone_max_speed_kmh < 0
         ):
             raise ValueError("parking_zone_max_speed_kmh 必须为有限非负数")
-        # 拒绝空白路径（含 Path("   ")），防止后续 Path("") 解析为当前工作目录 '.'。
-        if is_blank_path(weights):
-            raise ValueError("模型权重路径不能为空")
-        if is_blank_path(tracker_config):
-            raise ValueError("跟踪配置路径不能为空")
-        if is_blank_path(object_policy_config):
-            raise ValueError("对象策略配置路径不能为空")
+        # 拒绝非字符串/PathLike 与空白路径（含 Path("   ")），防止后续 Path(...) 报 TypeError 或解析为 '.'。
+        _validate_nonempty_path(weights, "模型权重路径")
+        _validate_nonempty_path(tracker_config, "跟踪配置路径")
+        _validate_nonempty_path(object_policy_config, "对象策略配置路径")
         if type(speed_model) is not str or speed_model not in ("ema", "kalman", "ctrv"):
             raise ValueError("speed_model 必须是 'ema'、'kalman' 或 'ctrv'")
         if type(conflict_model) is not str or conflict_model not in ("cvm_circle", "obb_ssm"):
@@ -348,12 +381,7 @@ class ConflictPerceptionPipeline:
             or live_reconnect_delay_s < 0
         ):
             raise ValueError("live_reconnect_delay_s 必须为有限非负数")
-        if (
-            type(live_stall_timeout_s) not in (int, float)
-            or not math.isfinite(live_stall_timeout_s)
-            or live_stall_timeout_s <= 0
-        ):
-            raise ValueError("live_stall_timeout_s 必须为有限正数")
+        _validate_live_stall_timeout_s(live_stall_timeout_s)
 
         self.calibrator = calibrator
         self.weights = weights
@@ -1114,7 +1142,7 @@ class ConflictPerceptionPipeline:
             _shrink_capture_buffer(new_cap)
             _configure_live_capture_timeouts(
                 new_cap,
-                read_timeout_ms=max(1000, int(round(self.live_stall_timeout_s * 1000))),
+                read_timeout_ms=_clamp_read_timeout_ms(self.live_stall_timeout_s),
             )
             if stop_event is not None and stop_event.is_set():
                 try:
@@ -1192,9 +1220,8 @@ class ConflictPerceptionPipeline:
             raise ValueError("frame_callback 必须是可调用对象")
         if alert_callback is not None and not callable(alert_callback):
             raise ValueError("alert_callback 必须是可调用对象")
-        # 拒绝空白输出目录（含 Path("   ")），防止 Path("") 解析为当前工作目录 '.' 并污染工作区。
-        if is_blank_path(output_dir):
-            raise ValueError("输出目录不能为空")
+        # 拒绝非字符串/PathLike 与空白输出目录（含 Path("   ")），防止 Path("") 解析为 '.'。
+        _validate_nonempty_path(output_dir, "输出目录")
 
         with self._snapshot_lock:
             self._latest_frame_snapshot = None
@@ -1258,7 +1285,7 @@ class ConflictPerceptionPipeline:
             _shrink_capture_buffer(cap)
             _configure_live_capture_timeouts(
                 cap,
-                read_timeout_ms=max(1000, int(round(self.live_stall_timeout_s * 1000))),
+                read_timeout_ms=_clamp_read_timeout_ms(self.live_stall_timeout_s),
             )
 
         # ExitStack 统一登记资源生命周期：通过可变句柄容器跟踪重连后的最新采集对象，
@@ -1427,8 +1454,11 @@ class ConflictPerceptionPipeline:
                 t_read_start = time.perf_counter()
                 if isinstance(cap, LatestFrameCapture):
                     # 抓帧线程若卡死（驱动挂起/网络中断），这里的等待会超时并落入重连分支，
-                    # 等价于一个不依赖额外线程的看门狗。
-                    ok, frame, raw_pts_ms = cap.read_with_pts(timeout_s=self.live_stall_timeout_s)
+                    # 等价于一个不依赖额外线程的看门狗；同时传入 stop_event 以便及时响应关停。
+                    ok, frame, raw_pts_ms = cap.read_with_pts(
+                        timeout_s=self.live_stall_timeout_s,
+                        stop_event=stop_event,
+                    )
                 else:
                     ok, frame = cap.read()
                     raw_pts_ms = cap.get(cv2.CAP_PROP_POS_MSEC) if (ok and frame is not None) else float("nan")
@@ -1707,9 +1737,8 @@ class ConflictPerceptionPipeline:
             raise ValueError("frame_callback 必须是可调用对象")
         if alert_callback is not None and not callable(alert_callback):
             raise ValueError("alert_callback 必须是可调用对象")
-        # 拒绝空白输出目录（含 Path("   ")），防止 Path("") 解析为当前工作目录 '.' 并污染工作区。
-        if is_blank_path(output_dir):
-            raise ValueError("输出目录不能为空")
+        # 拒绝非字符串/PathLike 与空白输出目录（含 Path("   ")），防止 Path("") 解析为 '.'。
+        _validate_nonempty_path(output_dir, "输出目录")
         # 拒绝空白轨迹路径（含 Path("   ")），避免 Path("") 解析成当前工作目录 '.'。
         if is_blank_path(tracks_path):
             raise ValueError("tracks.jsonl 路径不能为空")
