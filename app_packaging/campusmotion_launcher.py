@@ -29,7 +29,7 @@ multiprocessing.freeze_support()
 
 
 def _repository_root() -> Path:
-    """源码模式下的仓库根目录（本文件位于 <repo>/packaging/）。"""
+    """源码模式下的仓库根目录（本文件位于 <repo>/app_packaging/）。"""
     return Path(__file__).resolve().parents[1]
 
 

@@ -99,11 +99,11 @@ def _print_help() -> None:
   后端服务:   analysis/service.py（等价命令: python -m analysis.service）
   桌面宿主:   analysis/desktop.py（等价命令: python -m analysis.desktop）
 
-常用服务参数（透传至 analysis.service）:
+常用服务参数（Web 与 --desktop 均支持）:
   --host HOST              监听地址，默认 127.0.0.1
   --port PORT              监听端口，默认 8000（--desktop 下默认自动扫描 8000..8020）
-  --runs-root DIR          历史运行记录根目录，默认 runs/analysis
-  --default-calib FILE     默认道路标定 YAML，默认 configs/calibration.yaml
+  --runs-root DIR          历史运行记录根目录，默认 <repo>/runs/analysis
+  --default-calib FILE     默认道路标定 YAML，默认 <repo>/configs/calibration.yaml
   --backend {stdlib,fastapi}  Web 服务后端实现，默认 stdlib
 
 --desktop 专属参数（透传至 analysis.desktop）:

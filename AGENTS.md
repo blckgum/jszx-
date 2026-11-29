@@ -4,32 +4,35 @@
 
 ## 1. 前端与可视化控制台入口（Frontend / Web & Desktop UI）
 
-本项目**已自带完整前后端控制台**，采用原生 HTML5 + CSS + Vanilla JavaScript 实现，**无需 Node.js / npm 打包构建**，由 `analysis/service.py` 直接托管静态页面并提供 REST / MJPEG / WebSocket 接口。
+本项目**已自带完整前后端控制台**：宿主页面采用原生 HTML5 + CSS + Vanilla JavaScript 实现（直接运行、无需在线打包），实时监测视口内置编译好的 React + shadcn 孤岛构建产物（`analysis/web/next/monitor.js` 与 `monitor.css`，外部源码位于 `D:\Vibe Coding\_probe_shadcn\app`），由 `analysis/service.py` 直接托管静态页面并提供 REST / MJPEG / WebSocket 接口。
 
 ### 启动命令
 
 | 使用场景 | 启动命令 | 访问地址 / 说明 |
 |---|---|---|
 | Web 控制台（推荐入口） | `python web_app.py` | 默认打开 `http://127.0.0.1:8000/`，支持 `--host`、`--port`、`--backend fastapi` |
-| 独立桌面窗口（App-Mode） | `python web_app.py --desktop` 或 `pythonw -m analysis.desktop` | 自动扫描 `8000..8020` 端口并以 Edge/Chrome `--app=` 独立窗口启动 |
-| 等价后端模块命令 | `python -m analysis.service --host 127.0.0.1 --port 8000` | 标准库 `ThreadingHTTPServer` 默认，零三方 Web 依赖 |
+| 独立桌面窗口（App-Mode） | `python web_app.py --desktop` 或 `pythonw -m analysis.desktop` | 自动扫描 `8000..8020` 端口；支持 `--window {auto,webview,browser}` 与 `--window-size 1440x920`（优先 WebView2，回退 Edge/Chrome `--app=`） |
+| 等价后端模块命令 | `python -m analysis.service --host 127.0.0.1 --port 8000` | 标准库 `ThreadingHTTPServer` 默认，零三方 Web 依赖（FastAPI 后端提供 WebSocket 帧流） |
 
 ### 前端源码与关联模块
 
 | 文件路径 | 职责说明 |
 |---|---|
 | [web_app.py](web_app.py) | 仓库根目录前端统一启动入口，默认转发 `analysis.service`，加 `--desktop` 转发 `analysis.desktop` |
-| [analysis/web/index.html](analysis/web/index.html) | 前端单页主骨架，含四大工作区导航与桌面/移动端适配视图 |
-| [analysis/web/assets/app.js](analysis/web/assets/app.js) | 前端状态管理、实时监测流拉取、双端预警镜像、历史回放时间轴与标定/实验中心交互逻辑 |
-| [analysis/web/assets/motion.js](analysis/web/assets/motion.js) | 侧栏指示器、视图切换与轻量化 UI 动效封装 |
-| [analysis/web/assets/styles.css](analysis/web/assets/styles.css) | 深色科研控制台与浅色纸张双主题样式表（含响应式布局） |
+| [analysis/web/index.html](analysis/web/index.html) | 前端单页主骨架，含四大工作区导航、实时监测孤岛挂载点 `#monitor-react-root` 与桌面/移动端适配视图 |
+| [analysis/web/assets/app.js](analysis/web/assets/app.js) | 前端状态管理、实时监测孤岛懒加载/绑定、双端预警镜像、历史回放时间轴与标定/实验中心交互逻辑 |
+| [analysis/web/assets/motion.js](analysis/web/assets/motion.js) | 视觉与动效引擎：`RollingCounter`、管线流程图、道路数字孪生画布、3D 相机透视画布、车速时间轴、标定画布与预警音频合成 |
+| [analysis/web/assets/styles.css](analysis/web/assets/styles.css) | 深色科研控制台与浅色纸张双主题样式表（含响应式布局与 `#monitor-react-root` 浅色/布局适配） |
+| [analysis/web/next/monitor.js](analysis/web/next/monitor.js) | 实时监测 React 孤岛编译产物（消费 `/ws/jobs/{id}/frames`、MJPEG 回落流与 `/api/jobs/{id}/tracks`；外部源码在 `D:\Vibe Coding\_probe_shadcn\app`） |
+| [analysis/web/next/monitor.css](analysis/web/next/monitor.css) | 实时监测孤岛样式产物（作用域限定在 `#monitor-react-root`） |
 | [analysis/web/assets/favicon.ico](analysis/web/assets/favicon.ico) | 控制台网站图标 |
-| [analysis/service.py](analysis/service.py) | 前端静态资源托管与完整 API（`/api/health`、`/api/system/*`、`/api/presets`、`/api/runs/*`、`/api/jobs/*`、`/api/calibration/*`、`/api/tools/*`、`/api/dialog/browse`、MJPEG 与 FastAPI WebSocket） |
-| [analysis/desktop.py](analysis/desktop.py) | 零原生打包桌面应用宿主，负责单实例文件锁、端口探测与生命周期管理 |
+| [analysis/settings.py](analysis/settings.py) | 持久化用户默认设置存储（`weights_path` 等） |
+| [analysis/service.py](analysis/service.py) | 前端静态资源托管与完整 API（`/api/health`、`/api/system/*`、`/api/settings`、`/api/metrics`、`/api/presets`、`/api/runs/*`、`/api/jobs/*` 含 `/tracks` 与 `/mjpeg`、`/api/calibration/*`、`/api/tools/*`、`/api/dialog/browse` 及 FastAPI WebSocket `/ws/jobs/{id}/frames`、`/ws/jobs/{id}/alerts`） |
+| [analysis/desktop.py](analysis/desktop.py) | 零原生打包桌面应用宿主，负责单实例文件锁、端口探测、WebView2/浏览器窗口模式解析与生命周期管理 |
 
 ### 前端四大工作区
 
-1. `monitor`（实时监测台）：视频/实时流任务调度、预置示范视频一键运行、实时 HUD 画面与状态监控。
+1. `monitor`（实时监测台）：视频/实时流任务调度、预置示范视频一键运行、React 实时监测孤岛（WS 帧流 + MJPEG 回落 + 活动目标轨迹表）与数字孪生联动。
 2. `alerts`（双端预警镜像）：同步展示驾驶员端与路旁行人端结构化实时预警。
 3. `history`（历史档案与时间轴）：历史运行检索、冲突/事件/测速明细表、帧级回放、图表生成与文件导出。
 4. `studio`（标定与实验中心）：交互式道路四点/多点 RANSAC 标定预览保存、12 项确定性场景回归与消融实验触发。
@@ -40,6 +43,7 @@
 python -m unittest tests.test_desktop_and_studio_api tests.test_service_and_gui_calib
 node --check analysis/web/assets/app.js
 node --check analysis/web/assets/motion.js
+node --check analysis/web/next/monitor.js
 ```
 
 ## 2. 仓库全貌速查

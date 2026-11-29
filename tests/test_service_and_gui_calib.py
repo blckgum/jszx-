@@ -1880,6 +1880,198 @@ class TestSettingsStoreAndWeightResolution(unittest.TestCase):
             self.assertIn("不会自动下载权重", message)
             self.assertIn("设为默认", message)
 
+    def test_latest_frame_capture_defers_release_when_reader_blocked(self):
+        unblock_read = threading.Event()
+        read_entered = threading.Event()
+        events = []
+
+        def _blocking_read():
+            read_entered.set()
+            unblock_read.wait(timeout=3.0)
+            events.append("read_returned")
+            return False, None
+
+        fake_cap = mock.Mock()
+        fake_cap.isOpened.return_value = True
+        fake_cap.get.return_value = 25.0
+        fake_cap.read.side_effect = _blocking_read
+        fake_cap.release.side_effect = lambda: events.append("cap_released")
+
+        lfc = LatestFrameCapture(fake_cap, read_timeout_s=1.0)
+        self.assertTrue(read_entered.wait(timeout=2.0))
+        lfc.release()
+        # 读线程仍卡在 read() 时，release() 绝不能提前并发调用底层 _cap.release()。
+        self.assertNotIn("cap_released", events)
+        unblock_read.set()
+        lfc._thread.join(timeout=2.0)
+        self.assertEqual(events, ["read_returned", "cap_released"])
+        fake_cap.release.assert_called_once()
+
+    def test_service_defaults_and_parity_and_weight_discovery(self):
+        from analysis.service import REPO_ROOT
+        from analysis.settings import SettingsStore
+
+        self.assertEqual(
+            inspect.signature(AnalysisService.start_job).parameters["live_reconnect_attempts"].default,
+            -1,
+        )
+        for key in ("live_stall_timeout_s", "record_video", "iou", "imgsz", "zone_margin_m"):
+            self.assertIn(key, _ALLOWED_JOB_REQUEST_KEYS)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            exe_weight = root / "best_exe.pt"
+            exe_weight.write_bytes(b"pt")
+            runs_dir = root / "runs" / "analysis"
+            runs_dir.mkdir(parents=True)
+            calib = root / "calib.yaml"
+            _sample_calibrator().to_yaml(calib)
+            svc = AnalysisService(
+                runs_root=runs_dir,
+                default_calib=calib,
+                settings_store=SettingsStore(root / "cfg.json"),
+            )
+            discovered_paths = {item["path"] for item in svc._discover_weight_files()}
+            self.assertIn(str(exe_weight.resolve()), discovered_paths)
+
+            # CWD 在仓库外部时，默认构造的 AnalysisService() 仍指向仓库下的默认配置与预置目录。
+            with mock.patch("pathlib.Path.cwd", return_value=root):
+                default_svc = AnalysisService()
+                self.assertEqual(
+                    default_svc.runs_root,
+                    (REPO_ROOT / "runs" / "analysis").resolve(),
+                )
+                self.assertEqual(
+                    default_svc.default_calib,
+                    (REPO_ROOT / "configs" / "calibration.yaml").resolve(),
+                )
+                presets = default_svc.list_presets()
+                self.assertEqual(presets["default_calib"], str(default_svc.default_calib))
+
+            # start_job 新参数透传与边界校验
+            captured = {}
+
+            class _FakePipe:
+                def __init__(self, **kwargs):
+                    captured.update(kwargs)
+
+                def latest_latency_ms(self):
+                    return {"total": {"p50_ms": 1.0, "p95_ms": 2.0, "mean_ms": 1.5, "samples": 1}}
+
+                def latest_publisher_stats(self):
+                    return {"sent": 1, "dropped": 0, "consume_ms_p50": 1.0, "consume_ms_p95": 1.0}
+
+                def get_frame_snapshot(self, frame_idx=None):
+                    return {"frameIndex": frame_idx, "vehicles": [], "vrus": [], "conflicts": []}
+
+                def process_video(self, **kwargs):
+                    cb = kwargs.get("frame_callback")
+                    if cb:
+                        cb(0, 0.1, np.zeros((16, 16, 3), dtype=np.uint8))
+                    return {"status": "ok", "frames_processed": 1}
+
+            job = svc.start_job(
+                str(root / "dummy.mp4"),
+                calibrator=_sample_calibrator(),
+                live_stall_timeout_s=3.5,
+                record_video=False,
+                iou=0.55,
+                imgsz=512,
+                zone_margin_m=1.2,
+                pipeline_factory=_FakePipe,
+            )
+            svc.stop_job(job["job_id"], wait_timeout_s=2.0)
+            self.assertEqual(captured["live_reconnect_attempts"], -1)
+            self.assertEqual(captured["live_stall_timeout_s"], 3.5)
+            self.assertIs(captured["record_video"], False)
+            self.assertEqual(captured["iou"], 0.55)
+            self.assertEqual(captured["imgsz"], 512)
+            self.assertEqual(captured["zone_margin_m"], 1.2)
+            metrics = svc.get_metrics()
+            self.assertEqual(metrics["jobs"][0]["publisher"]["sent"], 1)
+
+            for bad_kwargs in (
+                {"iou": 1.5},
+                {"imgsz": 0},
+                {"zone_margin_m": -0.5},
+                {"live_stall_timeout_s": 0},
+                {"record_video": "yes"},
+            ):
+                with self.assertRaises(ValueError):
+                    svc.start_job(
+                        str(root / "dummy.mp4"),
+                        calibrator=_sample_calibrator(),
+                        pipeline_factory=_FakePipe,
+                        **bad_kwargs,
+                    )
+
+    def test_pipeline_snapshot_sync_and_fastapi_1mb_limit(self):
+        from analysis.service import create_fastapi_app
+
+        cal = _sample_calibrator()
+        pipe = ConflictPerceptionPipeline(calibrator=cal)
+        with pipe._snapshot_lock:
+            snap0 = {"frameIndex": 0, "label": "F0"}
+            snap1 = {"frameIndex": 1, "label": "F1"}
+            pipe._snapshot_by_frame[0] = snap0
+            pipe._snapshot_by_frame[1] = snap1
+            pipe._latest_frame_snapshot = snap1
+        self.assertEqual(pipe.get_frame_snapshot(0)["label"], "F0")
+        self.assertEqual(pipe.get_frame_snapshot(1)["label"], "F1")
+
+        # 校验 FastAPI POST /api/jobs 对 >1MB 请求体的拒绝
+        registered = []
+
+        class _FakeFastAPI:
+            def __init__(self, **_kw):
+                pass
+
+            def _reg(self, m, p):
+                def _dec(fn):
+                    registered.append((m, p, fn))
+                    return fn
+                return _dec
+
+            get = lambda self, p: self._reg("GET", p)
+            post = lambda self, p: self._reg("POST", p)
+            delete = lambda self, p: self._reg("DELETE", p)
+            websocket = lambda self, p: self._reg("WS", p)
+
+        class _FakeHTTPExc(Exception):
+            def __init__(self, status_code, detail):
+                super().__init__(detail)
+                self.status_code = status_code
+                self.detail = detail
+
+        fake_fastapi = types.ModuleType("fastapi")
+        fake_fastapi.FastAPI = _FakeFastAPI
+        fake_fastapi.HTTPException = _FakeHTTPExc
+        fake_fastapi.Request = object
+        fake_fastapi.WebSocket = object
+        fake_fastapi.WebSocketDisconnect = RuntimeError
+        fake_responses = types.ModuleType("fastapi.responses")
+        fake_responses.Response = dict
+        fake_responses.StreamingResponse = lambda content, **kw: {"content": content, **kw}
+
+        with tempfile.TemporaryDirectory() as tmp:
+            svc = AnalysisService(Path(tmp))
+            with mock.patch.dict(
+                sys.modules,
+                {"fastapi": fake_fastapi, "fastapi.responses": fake_responses},
+            ):
+                create_fastapi_app(svc)
+            post_job = next(fn for m, p, fn in registered if m == "POST" and p == "/api/jobs")
+
+            class _HugeReq:
+                async def body(self):
+                    return b"{" + b"a" * 1_048_600 + b"}"
+
+            import asyncio
+
+            with self.assertRaises(_FakeHTTPExc) as exc_ctx:
+                asyncio.run(post_job(_HugeReq()))
+            self.assertEqual(exc_ctx.exception.status_code, 400)
+
 
 if __name__ == "__main__":
     unittest.main()

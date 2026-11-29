@@ -189,6 +189,32 @@ def _open_url(
 
 
 WINDOW_MODES = ("auto", "webview", "browser")
+BACKEND_MODES = ("stdlib", "fastapi")
+
+
+class _MissingFastApiBackendError(RuntimeError):
+    """显式请求 --backend fastapi 但缺少 fastapi/uvicorn 可选依赖。"""
+
+
+class _UvicornDesktopServerAdapter:
+    """把 uvicorn.Server + 预绑定 socket 适配为与 HTTPServer 一致的控制接口。"""
+
+    def __init__(self, uvi_server, sock: socket.socket, bound_host: str, bound_port: int) -> None:
+        self._uvi_server = uvi_server
+        self._sock = sock
+        self.server_address = (bound_host, bound_port)
+
+    def serve_forever(self) -> None:
+        self._uvi_server.run(sockets=[self._sock])
+
+    def shutdown(self) -> None:
+        self._uvi_server.should_exit = True
+
+    def server_close(self) -> None:
+        try:
+            self._sock.close()
+        except OSError:
+            pass
 
 
 def is_webview_available() -> bool:
@@ -393,6 +419,73 @@ def _cleanup_own_instance_file(instance_path: Path, *, pid: int, port: int) -> N
             pass
 
 
+def _bind_fastapi_uvicorn_server(
+    service: AnalysisService,
+    host: str,
+    requested_port: Optional[int],
+) -> _UvicornDesktopServerAdapter:
+    """绑定端口并构造 FastAPI + uvicorn 桌面端服务器适配器。"""
+    from .service import create_fastapi_app
+
+    try:
+        import uvicorn
+        app = create_fastapi_app(service)
+    except ImportError as exc:
+        raise _MissingFastApiBackendError(
+            "已指定 --backend fastapi，但未安装 fastapi/uvicorn 可选依赖；"
+            "请改用 --backend stdlib 或安装 fastapi 与 uvicorn。"
+        ) from exc
+
+    if importlib.util.find_spec("websockets") is None and importlib.util.find_spec("wsproto") is None:
+        print(
+            "[!] 未检测到 websockets/wsproto：/ws/jobs/<id>/frames 将不可用，"
+            "前端会回落 MJPEG。安装 `pip install websockets` 可启用低延迟帧通道。",
+            flush=True,
+        )
+
+    def _bind_socket(port_num: int) -> socket.socket:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            if os.name != "nt":
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            sock.bind((host, port_num))
+            sock.listen(128)
+            sock.setblocking(False)
+            return sock
+        except Exception:
+            sock.close()
+            raise
+
+    bound_sock: Optional[socket.socket] = None
+    if requested_port is not None:
+        if requested_port != 0 and _is_tcp_port_in_use(host, requested_port):
+            raise OSError(f"指定端口 {requested_port} 已被占用")
+        bound_sock = _bind_socket(requested_port)
+    else:
+        last_exc: Optional[Exception] = None
+        for candidate in range(DEFAULT_PORT_START, DEFAULT_PORT_END + 1):
+            if _is_tcp_port_in_use(host, candidate):
+                continue
+            try:
+                bound_sock = _bind_socket(candidate)
+                break
+            except OSError as exc:
+                last_exc = exc
+        if bound_sock is None:
+            raise RuntimeError(
+                f"端口 {DEFAULT_PORT_START}..{DEFAULT_PORT_END} 均已被占用，无法启动桌面服务"
+            ) from last_exc
+
+    addr = bound_sock.getsockname()
+    bound_host = str(addr[0])
+    bound_port = int(addr[1])
+    config = uvicorn.Config(app, host=bound_host, port=bound_port, log_level="warning")
+    uvi_server = uvicorn.Server(config)
+    # 桌面宿主在后台线程托管 HTTP 服务，禁止 uvicorn 抢占主线程信号处理。
+    uvi_server.install_signal_handlers = lambda: None  # type: ignore[method-assign]
+    return _UvicornDesktopServerAdapter(uvi_server, bound_sock, bound_host, bound_port)
+
+
 def run_desktop(
     *,
     host: str = "127.0.0.1",
@@ -405,6 +498,7 @@ def run_desktop(
     window_mode: str = "auto",
     window_title: str = "CampusMotion 校园道路冲突感知与车速预警",
     window_size: Tuple[int, int] = (1440, 920),
+    backend: str = "stdlib",
 ) -> int:
     """运行独立桌面应用宿主直到窗口关闭或收到服务关停信号。"""
     if not isinstance(host, str) or not host.strip():
@@ -419,6 +513,9 @@ def run_desktop(
         type(v) is int and 640 <= v <= 8192 for v in window_size
     ):
         raise ValueError("window_size 必须是 (宽, 高) 且各在 640..8192 范围内")
+    if not isinstance(backend, str) or backend.strip().lower() not in BACKEND_MODES:
+        raise ValueError(f"backend 必须是 {'/'.join(BACKEND_MODES)} 之一")
+    resolved_backend = backend.strip().lower()
     effective_window_mode = resolve_window_mode(window_mode, browser_only=browser_only)
     if effective_window_mode == "webview" and not is_webview_available():
         raise RuntimeError(
@@ -467,7 +564,10 @@ def run_desktop(
                     allow_shutdown=True,
                     shutdown_callback=shutdown_event.set,
                 )
-                server = _bind_server_with_port_scan(service, host, port)
+                if resolved_backend == "fastapi":
+                    server = _bind_fastapi_uvicorn_server(service, host, port)
+                else:
+                    server = _bind_server_with_port_scan(service, host, port)
                 bound_host, bound_port = server.server_address[:2]
                 display_host = "127.0.0.1" if bound_host in ("0.0.0.0", "::", "") else bound_host
                 url = f"http://{display_host}:{bound_port}/"
@@ -627,6 +727,12 @@ def main(argv: Optional[List[str]] = None) -> int:
         help="强制回退使用系统默认浏览器标签页打开，而不启动独立 App 窗口",
     )
     parser.add_argument(
+        "--backend",
+        choices=list(BACKEND_MODES),
+        default="stdlib",
+        help="Web 服务实现后端：stdlib（标准库，默认）或 fastapi（需可选依赖）",
+    )
+    parser.add_argument(
         "--no-open",
         action="store_true",
         help="仅启动桌面模式后端服务，不自动打开浏览器窗口",
@@ -653,16 +759,20 @@ def main(argv: Optional[List[str]] = None) -> int:
             parser.error("--window-size 宽高需在 640..8192 范围内")
         window_size = parsed
 
-    return run_desktop(
-        host=args.host,
-        port=args.port,
-        runs_root=args.runs_root,
-        default_calib=args.default_calib,
-        browser_only=bool(args.browser_only),
-        no_open=bool(args.no_open),
-        window_mode=args.window,
-        window_size=window_size,
-    )
+    try:
+        return run_desktop(
+            host=args.host,
+            port=args.port,
+            runs_root=args.runs_root,
+            default_calib=args.default_calib,
+            browser_only=bool(args.browser_only),
+            no_open=bool(args.no_open),
+            window_mode=args.window,
+            window_size=window_size,
+            backend=args.backend,
+        )
+    except _MissingFastApiBackendError as exc:
+        parser.exit(1, f"{exc}\n")
 
 
 if __name__ == "__main__":

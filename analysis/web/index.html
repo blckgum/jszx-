@@ -206,7 +206,6 @@
                 <div id="viewport-live-panel" class="viewport-media-wrap" hidden>
                   <!-- 实时画面与轨迹表由 React 孤岛独占渲染（WS 帧流 + /api/jobs/{id}/tracks） -->
                   <div id="monitor-react-root" data-job-id="" data-host=""></div>
-                  <div id="live-media-caption" class="media-caption mono tabular">等待首帧图像</div>
                 </div>
               </div>
 
@@ -521,7 +520,7 @@
                 <h2 class="card-title">车速与冲突风险时间轴</h2>
                 <span id="timeline-hover-info" class="meta-tag mono tabular">点击曲线节点可跳转至监测台对应帧</span>
               </div>
-              <span id="history-source-label" class="meta-tag mono"></span>
+              <span id="history-source-label" class="meta-tag mono" hidden></span>
             </header>
             <div class="timeline-stage">
               <canvas id="speed-timeline-canvas" aria-label="历史运行车速与冲突风险时间轴"></canvas>

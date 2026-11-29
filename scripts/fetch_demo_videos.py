@@ -96,13 +96,13 @@ def download(video: DemoVideo, dest_dir: Path, proxy: Optional[str], *, retries:
         return target
 
     opener = _opener(proxy)
+    tmp = target.with_suffix(target.suffix + ".part")
     for attempt in range(1, retries + 1):
         try:
             request = Request(video.url, headers={"User-Agent": "CampusMotion-demo-fetch/1.0"})
             started = time.time()
             with opener.open(request, timeout=60) as resp:
                 total = int(resp.headers.get("Content-Length") or video.size_bytes)
-                tmp = target.with_suffix(target.suffix + ".part")
                 done = 0
                 last_pct = -1
                 with open(tmp, "wb") as fh:
@@ -123,10 +123,14 @@ def download(video: DemoVideo, dest_dir: Path, proxy: Optional[str], *, retries:
                 print(f"[warn] 大小与预期不符: {target.stat().st_size} != {video.size_bytes}")
             return target
         except (HTTPError, URLError, OSError) as exc:
+            tmp.unlink(missing_ok=True)
             print(f"[retry {attempt}/{retries}] {video.filename}: {exc}")
             if attempt == retries:
                 raise
             time.sleep(2 * attempt)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
     return target
 
 
@@ -180,18 +184,26 @@ def main(argv: Optional[List[str]] = None) -> int:
     if proxy:
         print(f"[info] 使用代理 {proxy}")
 
+    succeeded = 0
+    failed = 0
     for key in keys:
         video = VIDEOS[key]
         print(f"[get ] {video.filename} ({_human(video.size_bytes)}, {video.license})")
         try:
             path = download(video, dest_dir, proxy)
         except Exception as exc:  # 网络断开时给出可复制的替代命令
+            failed += 1
             print(f"[fail] {video.filename}: {exc}")
             print(f"       可手动下载: curl -L -o \"{dest_dir / video.filename}\" \"{video.url}\"")
             continue
+        succeeded += 1
         print(f"[ok  ] {path}  -> {_probe(path)}")
 
-    print(f"\n完成。示例命令: python -m analysis --source \"{dest_dir / VIDEOS[keys[0]].filename}\"")
+    if succeeded == 0 and failed > 0:
+        print(f"\n[fail] 全部 {failed} 个演示视频下载失败，请检查网络或 --proxy 设置。")
+        return 1
+
+    print(f"\n完成（成功 {succeeded}，失败 {failed}）。示例命令: python -m analysis --source \"{dest_dir / VIDEOS[keys[0]].filename}\"")
     return 0
 
 

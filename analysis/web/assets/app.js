@@ -338,7 +338,7 @@
     dom.replayFrameLabel = $("replay-frame-label");
     dom.btnBackSim = $("btn-back-sim");
 
-    dom.liveMediaCaption = $("live-media-caption");
+    dom.monitorReactRoot = $("monitor-react-root");
     dom.liveControls = $("live-controls");
     dom.liveJobStatusText = $("live-job-status-text");
     dom.btnStopJob = $("btn-stop-job");
@@ -535,6 +535,31 @@
     if (widgets.calibCanvas && typeof widgets.calibCanvas.refreshTheme === "function") {
       widgets.calibCanvas.refreshTheme();
     }
+    syncMonitorIslandTheme();
+  }
+
+  var monitorThemeObserver = null;
+
+  function syncMonitorIslandTheme() {
+    var root = dom.monitorReactRoot || $("monitor-react-root");
+    if (!root || !root.classList) return;
+    if (state.theme === "light") {
+      if (root.classList.contains("dark")) {
+        root.classList.remove("dark");
+      }
+    } else if (!root.classList.contains("dark")) {
+      root.classList.add("dark");
+    }
+  }
+
+  function ensureMonitorIslandThemeObserver() {
+    if (monitorThemeObserver || typeof MutationObserver !== "function") return;
+    var root = dom.monitorReactRoot || $("monitor-react-root");
+    if (!root) return;
+    monitorThemeObserver = new MutationObserver(function () {
+      syncMonitorIslandTheme();
+    });
+    monitorThemeObserver.observe(root, { attributes: true, attributeFilter: ["class"] });
   }
 
   function initTheme() {
@@ -558,6 +583,14 @@
     if (!dialog) return;
     dialog.addEventListener("close", function () {
       dialog.returnValue = "";
+      if (
+        dom.toastRegion &&
+        dom.toastRegion.parentNode === dialog &&
+        document.body &&
+        typeof document.body.appendChild === "function"
+      ) {
+        document.body.appendChild(dom.toastRegion);
+      }
     });
     if (!("closedBy" in HTMLDialogElement.prototype)) {
       var pressedOutside = false;
@@ -2069,57 +2102,112 @@
 
   // 实时轨迹分析孤岛：懒加载 React + shadcn 构建产物（./next/monitor.js），
   // 通过 window.CampusMotionMonitorIsland.bind(jobId, host) 与自定义事件双通道绑定任务。
-  var monitorIsland = { loading: false, loaded: false, api: null, pending: null };
+  var monitorIsland = {
+    loading: false,
+    loaded: false,
+    cssLoading: false,
+    cssLoaded: false,
+    jsLoading: false,
+    api: null,
+    pending: null
+  };
 
   function ensureMonitorIslandLoaded() {
-    if (monitorIsland.loaded || monitorIsland.loading) return;
-    monitorIsland.loading = true;
-    var link = document.createElement("link");
-    link.rel = "stylesheet";
-    link.href = "./next/monitor.css";
-    link.onerror = function () {
-      monitorIsland.loading = false;
-    };
-    document.head.appendChild(link);
-    var script = document.createElement("script");
-    script.type = "module";
-    script.src = "./next/monitor.js";
-    script.onload = function () {
-      monitorIsland.loading = false;
+    if (window.CampusMotionMonitorIsland && typeof window.CampusMotionMonitorIsland.bind === "function") {
       monitorIsland.loaded = true;
-      monitorIsland.api = window.CampusMotionMonitorIsland || null;
-      if (monitorIsland.pending) {
-        bindMonitorIsland(monitorIsland.pending.jobId, monitorIsland.pending.host);
-      }
-    };
-    script.onerror = function () {
       monitorIsland.loading = false;
-    };
-    document.head.appendChild(script);
+      monitorIsland.jsLoading = false;
+      monitorIsland.api = window.CampusMotionMonitorIsland;
+      syncMonitorIslandTheme();
+      return;
+    }
+    if (monitorIsland.loaded || monitorIsland.jsLoading) return;
+    ensureMonitorIslandThemeObserver();
+
+    if (!monitorIsland.cssLoaded && !monitorIsland.cssLoading && document.head && typeof document.head.appendChild === "function") {
+      monitorIsland.cssLoading = true;
+      var link = document.createElement("link");
+      link.rel = "stylesheet";
+      link.href = "./next/monitor.css";
+      link.onload = function () {
+        monitorIsland.cssLoading = false;
+        monitorIsland.cssLoaded = true;
+      };
+      link.onerror = function () {
+        monitorIsland.cssLoading = false;
+      };
+      document.head.appendChild(link);
+    }
+
+    if (document.head && typeof document.head.appendChild === "function") {
+      monitorIsland.jsLoading = true;
+      monitorIsland.loading = true;
+      var script = document.createElement("script");
+      script.type = "module";
+      script.src = "./next/monitor.js";
+      script.onload = function () {
+        monitorIsland.jsLoading = false;
+        monitorIsland.loading = false;
+        monitorIsland.loaded = true;
+        monitorIsland.api = window.CampusMotionMonitorIsland || null;
+        syncMonitorIslandTheme();
+        if (monitorIsland.pending) {
+          bindMonitorIsland(monitorIsland.pending.jobId, monitorIsland.pending.host);
+        }
+      };
+      script.onerror = function () {
+        monitorIsland.jsLoading = false;
+        monitorIsland.loading = false;
+        if (script.parentNode && typeof script.parentNode.removeChild === "function") {
+          script.parentNode.removeChild(script);
+        }
+        if (dom.liveJobStatusText) {
+          dom.liveJobStatusText.textContent = "实时监测组件加载失败 (./next/monitor.js)";
+        }
+        showToast("实时监测组件加载失败，请检查静态资源或刷新重试");
+      };
+      document.head.appendChild(script);
+    }
+  }
+
+  function resolveMonitorHost(host) {
+    if (host) return host;
+    if (window.location) {
+      return window.location.origin || window.location.host || "";
+    }
+    return "";
   }
 
   function bindMonitorIsland(jobId, host) {
     if (!jobId) return;
-    var resolvedHost = host || window.location.host;
+    var resolvedHost = resolveMonitorHost(host);
     monitorIsland.pending = { jobId: jobId, host: resolvedHost };
     ensureMonitorIslandLoaded();
     if (monitorIsland.api && typeof monitorIsland.api.bind === "function") {
       monitorIsland.api.bind(jobId, resolvedHost);
       return;
     }
-    window.dispatchEvent(new CustomEvent("cm-monitor-bind", { detail: monitorIsland.pending }));
+    if (typeof CustomEvent === "function" && typeof window.dispatchEvent === "function") {
+      window.dispatchEvent(new CustomEvent("cm-monitor-bind", { detail: monitorIsland.pending }));
+    }
   }
 
   function unbindMonitorIsland() {
     monitorIsland.pending = null;
     if (monitorIsland.api && typeof monitorIsland.api.unbind === "function") {
       monitorIsland.api.unbind();
+      return;
+    }
+    if (typeof CustomEvent === "function" && typeof window.dispatchEvent === "function") {
+      window.dispatchEvent(new CustomEvent("cm-monitor-unbind"));
     }
   }
 
   function stopLiveJobPolling(options) {
     state.liveJob.pollToken += 1;
-    unbindMonitorIsland();
+    if (!(options && options.preserveFrame)) {
+      unbindMonitorIsland();
+    }
     if (state.liveJob.pollTimerId !== null) {
       window.clearTimeout(state.liveJob.pollTimerId);
       state.liveJob.pollTimerId = null;
@@ -2155,9 +2243,10 @@
 
     setMonitorMode("live");
     applyPipelineConfigChange();
-    bindMonitorIsland(job.job_id, window.location.host);
-    if (dom.liveMediaCaption) dom.liveMediaCaption.textContent = "实时流 · " + job.job_id;
-    dom.liveJobStatusText.textContent = "状态: " + job.status + " · 0 帧";
+    bindMonitorIsland(job.job_id, (window.location && window.location.origin) || (window.location && window.location.host) || "");
+    if (dom.liveJobStatusText) {
+      dom.liveJobStatusText.textContent = "作业 " + job.job_id + " · " + (job.status || "queued") + " · 0 帧";
+    }
     dom.btnStopJob.disabled = false;
 
     if (widgets.roadTwin) {
@@ -2251,6 +2340,7 @@
         });
 
         var hasTwinSnap = Boolean(statusObj.latest_twin);
+        var twinRisk = 0;
         if (hasTwinSnap) {
           var lv = statusObj.latest_twin;
           if (widgets.roadTwin) {
@@ -2270,7 +2360,7 @@
           widgets.kpiMinTtc.setValue(twinTtc);
 
           if (receivedAlerts.length === 0) {
-            var twinRisk = parseRiskLevel(lv.riskLevel);
+            twinRisk = parseRiskLevel(lv.riskLevel);
             var twinActiveConflicts = Array.isArray(lv.conflicts)
               ? lv.conflicts.filter(function (c) { return parseRiskLevel(c.riskLevel) > 0; }).length
               : 0;
@@ -2330,6 +2420,9 @@
               pedestrianAlerts: batch.pedestrian_alerts || []
             });
           });
+        } else if (hasTwinSnap && twinRisk > 0 && !isDone) {
+          // 实时孪生快照仍报告存在风险时，不计入静默轮询，避免同一轮询周期被立即清零闪烁。
+          state.liveJob.quietPolls = 0;
         } else {
           state.liveJob.quietPolls += 1;
           if ((isDone || state.liveJob.quietPolls >= 3) && state.liveJob.activeAlertsCount > 0) {
@@ -2355,10 +2448,14 @@
             widgets.kpiMaxSpeed.setValue(statusObj.summary.max_observed_speed_kmh);
           }
           dom.btnStopJob.disabled = true;
-          if (statusObj.error) {
-            dom.liveMediaCaption.textContent = "作业失败: " + statusObj.error;
-          } else {
-            dom.liveMediaCaption.textContent = "作业已结束 (" + statusObj.status + " · " + curFrames + " 帧)";
+          if (dom.liveJobStatusText) {
+            if (statusObj.error) {
+              dom.liveJobStatusText.textContent =
+                "作业 " + statusObj.job_id + " · 失败: " + statusObj.error + " · " + curFrames + " 帧";
+            } else {
+              dom.liveJobStatusText.textContent =
+                "作业 " + statusObj.job_id + " · 已结束 (" + statusObj.status + " · " + curFrames + " 帧)";
+            }
           }
           stopLiveJobPolling({ preserveFrame: true });
           if (!state.liveJob.notifiedDone) {
@@ -2395,6 +2492,16 @@
 
   function showToast(text, action) {
     if (!dom.toastRegion || !text) return;
+    var openDialog = typeof document.querySelector === "function" ? document.querySelector("dialog[open]") : null;
+    if (openDialog && typeof openDialog.appendChild === "function") {
+      if (dom.toastRegion.parentNode !== openDialog) {
+        openDialog.appendChild(dom.toastRegion);
+      }
+    } else if (document.body && typeof document.body.appendChild === "function") {
+      if (dom.toastRegion.parentNode !== document.body) {
+        document.body.appendChild(dom.toastRegion);
+      }
+    }
     while (dom.toastRegion.children.length >= 4) {
       dom.toastRegion.removeChild(dom.toastRegion.firstChild);
     }
@@ -2518,11 +2625,17 @@
       }
 
       if (dom.jobWeightsHint) {
-        var ready = !!(sys.settings && sys.settings.weights_ready);
-        dom.jobWeightsHint.textContent = ready
-          ? ""
-          : "未找到可用的检测权重 .pt：请把权重放入 weights/ 目录，选中后点\"设为默认\"。";
-        dom.jobWeightsHint.hidden = ready;
+        if (sys.settings && sys.settings.weights_ready === false) {
+          dom.jobWeightsHint.textContent =
+            "未找到可用的检测权重 .pt：请把权重放入 weights/ 目录，选中后点\"设为默认\"。";
+          dom.jobWeightsHint.dataset.tone = "warn";
+          delete dom.jobWeightsHint.dataset.transient;
+          dom.jobWeightsHint.hidden = false;
+        } else if (dom.jobWeightsHint.dataset.transient !== "1") {
+          dom.jobWeightsHint.textContent = "";
+          delete dom.jobWeightsHint.dataset.tone;
+          dom.jobWeightsHint.hidden = true;
+        }
       }
     }
   }
@@ -2627,7 +2740,10 @@
     if (dom.histSpeedingCount) dom.histSpeedingCount.textContent = "超速告警 0 次";
     if (dom.histCriticalCount) dom.histCriticalCount.textContent = "0 次";
     if (dom.histElapsed) dom.histElapsed.textContent = "耗时 -- s";
-    if (dom.historySourceLabel) dom.historySourceLabel.textContent = "";
+    if (dom.historySourceLabel) {
+      dom.historySourceLabel.textContent = "";
+      dom.historySourceLabel.hidden = true;
+    }
     if (widgets.speedChart && typeof widgets.speedChart.setData === "function") {
       widgets.speedChart.setData([], 30);
     }
@@ -2749,7 +2865,11 @@
     dom.histSpeedingCount.textContent = "超速告警 " + (s.total_speeding_alerts != null ? s.total_speeding_alerts : 0) + " 次";
     dom.histCriticalCount.textContent = String(s.total_critical_conflicts != null ? s.total_critical_conflicts : 0) + " 次";
     dom.histElapsed.textContent = "耗时 " + formatNumber(s.elapsed_seconds, 2, "--") + " s";
-    dom.historySourceLabel.textContent = s.source_video || dataset.runId;
+    if (dom.historySourceLabel) {
+      var srcLabel = s.source_video || dataset.runId || "";
+      dom.historySourceLabel.textContent = srcLabel;
+      dom.historySourceLabel.hidden = !srcLabel;
+    }
   }
 
   function renderHistoryTimeline(dataset) {
@@ -3975,6 +4095,12 @@
   function openJobDialog() {
     dom.jobDialogError.hidden = true;
     dom.jobDialogError.textContent = "";
+    if (dom.jobWeightsHint && dom.jobWeightsHint.dataset.transient === "1") {
+      delete dom.jobWeightsHint.dataset.transient;
+      delete dom.jobWeightsHint.dataset.tone;
+      dom.jobWeightsHint.textContent = "";
+      dom.jobWeightsHint.hidden = true;
+    }
     if (!dom.jobDialog.open) {
       dom.jobDialog.showModal();
     }
@@ -4178,6 +4304,45 @@
     }
   }
 
+  function saveDefaultWeights() {
+    var chosen = dom.jobWeights ? dom.jobWeights.value : "";
+    var payload = { weights_path: chosen ? chosen : null };
+    if (dom.btnJobWeightsSave) dom.btnJobWeightsSave.disabled = true;
+    return fetchJson("/api/settings", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    })
+      .then(function (data) {
+        var feedback = chosen
+          ? ("已设为默认权重：" + ((data && data.resolved_weights) || chosen))
+          : ((data && data.resolved_weights)
+            ? ("已清除自定义默认权重，自动选用：" + data.resolved_weights)
+            : "已清除默认权重设置（将自动选择）");
+        if (dom.jobWeightsHint && (!data || data.weights_ready !== false)) {
+          dom.jobWeightsHint.textContent = feedback;
+          dom.jobWeightsHint.dataset.tone = "ok";
+          dom.jobWeightsHint.dataset.transient = "1";
+          dom.jobWeightsHint.hidden = false;
+        }
+        showToast(feedback);
+        return loadSystemInfo();
+      })
+      .catch(function (err) {
+        var errMsg = "保存默认权重失败：" + (err && err.message ? err.message : err);
+        if (dom.jobWeightsHint) {
+          dom.jobWeightsHint.textContent = errMsg;
+          dom.jobWeightsHint.dataset.tone = "error";
+          dom.jobWeightsHint.dataset.transient = "1";
+          dom.jobWeightsHint.hidden = false;
+        }
+        showToast(errMsg);
+      })
+      .then(function () {
+        if (dom.btnJobWeightsSave) dom.btnJobWeightsSave.disabled = false;
+      });
+  }
+
   function bindEvents() {
     dom.navItems.forEach(function (btn) {
       btn.addEventListener("click", function () {
@@ -4251,29 +4416,7 @@
     }
 
     if (dom.btnJobWeightsSave) {
-      dom.btnJobWeightsSave.addEventListener("click", function () {
-        var chosen = dom.jobWeights ? dom.jobWeights.value : "";
-        if (!chosen) {
-          showToast("请先在下拉框中选择一个 .pt 权重文件");
-          return;
-        }
-        dom.btnJobWeightsSave.disabled = true;
-        fetchJson("/api/settings", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ weights_path: chosen }),
-        })
-          .then(function (data) {
-            showToast("已设为默认权重：" + (data.resolved_weights || chosen));
-            return loadSystemInfo();
-          })
-          .catch(function (err) {
-            showToast("保存默认权重失败：" + (err && err.message ? err.message : err));
-          })
-          .then(function () {
-            dom.btnJobWeightsSave.disabled = false;
-          });
-      });
+      dom.btnJobWeightsSave.addEventListener("click", saveDefaultWeights);
     }
 
     dom.scenarioSelect.addEventListener("change", function () {
@@ -4340,15 +4483,19 @@
       dom.btnStopJob.disabled = true;
       fetchJson("/api/jobs/" + encodeURIComponent(jobId) + "/stop", { method: "POST" })
         .then(function (job) {
-          dom.liveJobStatusText.textContent =
-            "作业 " + job.job_id + " · " + job.status + " · " + (job.frames_processed || 0) + " 帧";
-          dom.liveMediaCaption.textContent = "作业已停止 (" + (job.frames_processed || 0) + " 帧)";
+          if (dom.liveJobStatusText) {
+            dom.liveJobStatusText.textContent =
+              "作业 " + job.job_id + " · 已停止 (" + job.status + " · " + (job.frames_processed || 0) + " 帧)";
+          }
           stopLiveJobPolling({ preserveFrame: true });
           loadRunsList();
         })
         .catch(function (err) {
           dom.btnStopJob.disabled = false;
-          dom.liveMediaCaption.textContent = "停止失败: " + err.message;
+          if (dom.liveJobStatusText) {
+            dom.liveJobStatusText.textContent = "停止失败: " + err.message;
+          }
+          showToast("停止失败: " + err.message);
         });
     });
 
@@ -4635,6 +4782,7 @@
   function init() {
     initDomRefs();
     initTheme();
+    ensureMonitorIslandThemeObserver();
     document.querySelectorAll('dialog[closedby="any"]').forEach(setupDialog);
     initWidgets();
     syncPipelineControls();
@@ -4659,7 +4807,15 @@
       state: state,
       dom: dom,
       widgets: widgets,
+      monitorIsland: monitorIsland,
       initDomRefs: initDomRefs,
+      applyTheme: applyTheme,
+      syncMonitorIslandTheme: syncMonitorIslandTheme,
+      bindEvents: bindEvents,
+      showToast: showToast,
+      applySystemInfo: applySystemInfo,
+      loadSystemInfo: loadSystemInfo,
+      saveDefaultWeights: saveDefaultWeights,
       getActivePipelineConfig: getActivePipelineConfig,
       updateAlgorithmBadges: updateAlgorithmBadges,
       setMonitorMode: setMonitorMode,
@@ -4675,6 +4831,9 @@
       replayFrameHasVideo: replayFrameHasVideo,
       loadHistoryRunDetail: loadHistoryRunDetail,
       renderHistoryTimeline: renderHistoryTimeline,
+      ensureMonitorIslandLoaded: ensureMonitorIslandLoaded,
+      bindMonitorIsland: bindMonitorIsland,
+      unbindMonitorIsland: unbindMonitorIsland,
       enterLiveJobMode: enterLiveJobMode,
       pollLiveJobState: pollLiveJobState,
       stopLiveJobPolling: stopLiveJobPolling,

@@ -161,6 +161,26 @@ def _shrink_capture_buffer(cap_obj) -> None:
         pass
 
 
+def _configure_live_capture_timeouts(
+    cap_obj,
+    *,
+    open_timeout_ms: int = 5000,
+    read_timeout_ms: int = 2000,
+) -> None:
+    """尽力为实时采集句柄配置打开与读帧超时，避免驱动/RTSP 底层永久卡死。"""
+    for prop_name, value_ms in (
+        ("CAP_PROP_OPEN_TIMEOUT_MSEC", open_timeout_ms),
+        ("CAP_PROP_READ_TIMEOUT_MSEC", read_timeout_ms),
+    ):
+        prop_id = getattr(cv2, prop_name, None)
+        if prop_id is None:
+            continue
+        try:
+            cap_obj.set(prop_id, int(value_ms))
+        except BaseException:
+            pass
+
+
 def _percentile(values: List[float], q: float) -> float:
     """线性插值分位数，q 取 0~1；空样本返回 0.0。"""
     if not values:
@@ -366,6 +386,11 @@ class ConflictPerceptionPipeline:
         self.record_video = record_video
         # 最近一次运行的分阶段延迟样本，供 --show-window 之外的监控端点读取。
         self._latency_samples: Dict[str, List[float]] = {}
+        self._latency_lock = threading.Lock()
+        self._snapshot_lock = threading.Lock()
+        self._snapshot_by_frame: Dict[int, dict] = {}
+        self._active_publisher: Optional[FramePublisher] = None
+        self._last_publisher_stats: Optional[dict] = None
         self.window_size = window_size
         self.ema_alpha = ema_alpha
         self.ttc_critical_s = ttc_critical_s
@@ -1004,7 +1029,7 @@ class ConflictPerceptionPipeline:
                 "confirmed": c_event is not None,
             })
 
-        self._latest_frame_snapshot = {
+        snapshot = {
             "frameIndex": int(frame_idx),
             "timestampS": round(float(timestamp_s), 3),
             "maxSpeedKmh": round(float(frame_max_speed), 1),
@@ -1019,8 +1044,23 @@ class ConflictPerceptionPipeline:
             "conflicts": twin_conflicts,
             "label": f"LIVE · F{frame_idx:04d} · {float(timestamp_s):.1f}s",
         }
+        with self._snapshot_lock:
+            self._latest_frame_snapshot = snapshot
+            self._snapshot_by_frame[int(frame_idx)] = snapshot
+            while len(self._snapshot_by_frame) > 16:
+                oldest_key = next(iter(self._snapshot_by_frame))
+                del self._snapshot_by_frame[oldest_key]
 
         return frame_max_speed, render_frame
+
+    def get_frame_snapshot(self, frame_idx: Optional[int] = None) -> Optional[dict]:
+        """线程安全获取指定帧或最近一帧的数字孪生快照，保证异步发布帧与快照同步。"""
+        with self._snapshot_lock:
+            if frame_idx is not None:
+                snap = self._snapshot_by_frame.get(int(frame_idx))
+                if snap is not None:
+                    return snap
+            return self._latest_frame_snapshot
 
     def _reconnect_live_capture(
         self,
@@ -1029,6 +1069,7 @@ class ConflictPerceptionPipeline:
         src_label: str,
         expected_width: int,
         expected_height: int,
+        stop_event: Optional[threading.Event] = None,
     ) -> tuple[bool, Optional[object]]:
         """实时流断流后连续重连，校验打开状态、首帧解码及分辨率匹配。
 
@@ -1038,6 +1079,8 @@ class ConflictPerceptionPipeline:
         """
         attempt = 0
         while True:
+            if stop_event is not None and stop_event.is_set():
+                return False, None
             attempt += 1
             if self.live_reconnect_attempts >= 0 and attempt > self.live_reconnect_attempts:
                 return False, None
@@ -1050,7 +1093,14 @@ class ConflictPerceptionPipeline:
                     cap_holder[0] = None
 
             if self.live_reconnect_delay_s > 0:
-                time.sleep(self.live_reconnect_delay_s)
+                if stop_event is not None:
+                    if stop_event.wait(self.live_reconnect_delay_s):
+                        return False, None
+                else:
+                    time.sleep(self.live_reconnect_delay_s)
+
+            if stop_event is not None and stop_event.is_set():
+                return False, None
 
             if self.live_reconnect_attempts < 0:
                 if attempt == 1 or attempt % 10 == 0:
@@ -1062,6 +1112,16 @@ class ConflictPerceptionPipeline:
             new_cap = cv2.VideoCapture(capture_arg)
             cap_holder[0] = new_cap
             _shrink_capture_buffer(new_cap)
+            _configure_live_capture_timeouts(
+                new_cap,
+                read_timeout_ms=max(1000, int(round(self.live_stall_timeout_s * 1000))),
+            )
+            if stop_event is not None and stop_event.is_set():
+                try:
+                    new_cap.release()
+                finally:
+                    cap_holder[0] = None
+                return False, None
             if not new_cap.isOpened():
                 try:
                     new_cap.release()
@@ -1070,6 +1130,12 @@ class ConflictPerceptionPipeline:
                 continue
 
             ok_re, frame_re = new_cap.read()
+            if stop_event is not None and stop_event.is_set():
+                try:
+                    new_cap.release()
+                finally:
+                    cap_holder[0] = None
+                return False, None
             if (
                 not ok_re
                 or frame_re is None
@@ -1088,7 +1154,21 @@ class ConflictPerceptionPipeline:
 
     def latest_latency_ms(self) -> Dict[str, Dict[str, float]]:
         """返回最近一次运行的分阶段延迟 p50/p95（毫秒）；尚未运行过时为空字典。"""
-        return latency_summary(self._latency_samples or {})
+        with self._latency_lock:
+            snapshot = {stage: list(values) for stage, values in (self._latency_samples or {}).items()}
+        return latency_summary(snapshot)
+
+    def latest_publisher_stats(self) -> Optional[dict]:
+        """返回当前或最近一次异步帧发布器的统计信息（sent/dropped/consume_ms_p50/p95）。"""
+        pub = self._active_publisher
+        if pub is not None:
+            try:
+                return pub.stats()
+            except Exception:
+                return None
+        if self._last_publisher_stats:
+            return dict(self._last_publisher_stats)
+        return None
 
     def process_video(
         self,
@@ -1116,7 +1196,11 @@ class ConflictPerceptionPipeline:
         if is_blank_path(output_dir):
             raise ValueError("输出目录不能为空")
 
-        self._latest_frame_snapshot = None
+        with self._snapshot_lock:
+            self._latest_frame_snapshot = None
+            self._snapshot_by_frame.clear()
+        self._active_publisher = None
+        self._last_publisher_stats = None
         capture_arg, src_label, is_live_stream = parse_video_source(video_path)
         # 显式参数 > 实例默认 > 按源类型自动；实时流默认只做在线研判，不落盘渲染视频。
         resolved_record = record_video if record_video is not None else self.record_video
@@ -1172,6 +1256,10 @@ class ConflictPerceptionPipeline:
         if is_live_stream:
             # 实时流必须先压缓冲，否则解码器会持续缓存历史帧，画面越跑越滞后。
             _shrink_capture_buffer(cap)
+            _configure_live_capture_timeouts(
+                cap,
+                read_timeout_ms=max(1000, int(round(self.live_stall_timeout_s * 1000))),
+            )
 
         # ExitStack 统一登记资源生命周期：通过可变句柄容器跟踪重连后的最新采集对象，
         # 确保初始化阶段与主循环异常都能正确释放当前存活的 cap。
@@ -1295,13 +1383,15 @@ class ConflictPerceptionPipeline:
         # --show 预览必须留在主线程（多数平台不允许非主线程调用 imshow），此时退回同步发布。
         if resolved_async_publish and frame_callback is not None and not show_window:
             publisher = FramePublisher(frame_callback).start()
+            self._active_publisher = publisher
             publish_async = True
         t_start = time.perf_counter()
         # 分阶段延迟采样：把“卡在哪一段”变成可观测数字，而不再只能看整体 FPS。
         latency_samples: Dict[str, List[float]] = {
             key: [] for key in ("read", "infer", "analyze", "publish", "total")
         }
-        self._latency_samples = latency_samples
+        with self._latency_lock:
+            self._latency_samples = latency_samples
         src_display = src_label if is_live_stream else Path(src_label).name
 
         print("=" * 60)
@@ -1343,13 +1433,23 @@ class ConflictPerceptionPipeline:
                     ok, frame = cap.read()
                     raw_pts_ms = cap.get(cv2.CAP_PROP_POS_MSEC) if (ok and frame is not None) else float("nan")
                 if not ok or frame is None:
+                    if stop_event is not None and stop_event.is_set():
+                        loop_state = "stopped"
+                        break
                     # 仅实时流在断流后触发有界重连；本地视频文件遇 EOF 或坏帧直接结束。
                     if is_live_stream and self.live_reconnect_attempts != 0:
                         live_dropped_frames += _safe_dropped_frames(cap_holder[0])
                         reconnected, frame_re = self._reconnect_live_capture(
-                            cap_holder, capture_arg, src_label, width, height
+                            cap_holder,
+                            capture_arg,
+                            src_label,
+                            width,
+                            height,
+                            stop_event=stop_event,
                         )
                         if not reconnected or frame_re is None:
+                            if stop_event is not None and stop_event.is_set():
+                                loop_state = "stopped"
                             break
                         raw_pts_ms = cap_holder[0].get(cv2.CAP_PROP_POS_MSEC)
                         if self.live_drop_stale_frames:
@@ -1413,14 +1513,15 @@ class ConflictPerceptionPipeline:
                     t_publish_end = time.perf_counter()
 
                 # 采样五个阶段耗时，用于定位到底是采集、推理、几何分析还是发布环节拖慢实时性。
-                for _stage, _span in (
-                    ("read", t_read_end - t_read_start),
-                    ("infer", t_infer_end - t_read_end),
-                    ("analyze", t_analyze_end - t_infer_end),
-                    ("publish", t_publish_end - t_analyze_end),
-                    ("total", t_publish_end - t_read_start),
-                ):
-                    latency_samples[_stage].append(_span * 1000.0)
+                with self._latency_lock:
+                    for _stage, _span in (
+                        ("read", t_read_end - t_read_start),
+                        ("infer", t_infer_end - t_read_end),
+                        ("analyze", t_analyze_end - t_infer_end),
+                        ("publish", t_publish_end - t_analyze_end),
+                        ("total", t_publish_end - t_read_start),
+                    ):
+                        latency_samples[_stage].append(_span * 1000.0)
 
                 frame_idx += 1
 
@@ -1434,16 +1535,17 @@ class ConflictPerceptionPipeline:
                     elapsed_now = time.perf_counter() - t_start
                     fps_proc = frame_idx / elapsed_now if elapsed_now > 0 else 0.0
                     # 只保留最近 300 帧窗口，长时间实时运行也不会无限吃内存。
-                    for _values in latency_samples.values():
-                        if len(_values) > 300:
-                            del _values[:-300]
+                    with self._latency_lock:
+                        for _values in latency_samples.values():
+                            if len(_values) > 300:
+                                del _values[:-300]
+                        stats = latency_summary(latency_samples)
                     # 告警/速度明细按批刷盘：既保证崩溃时最多丢 30 帧，又不让每帧 write 变成系统调用瓶颈。
                     try:
                         jsonl_file.flush()
                         csv_file.flush()
                     except Exception:
                         pass
-                    stats = latency_summary(latency_samples)
                     print(
                         f"[*] 已处理 {frame_idx} 帧 | 处理速率: {fps_proc:.1f} FPS | "
                         f"最高时速: {max_observed_speed_kmh:.1f} km/h | "
@@ -1472,9 +1574,14 @@ class ConflictPerceptionPipeline:
                     pass
                 publisher_stats = publisher.stats()
                 publish_dropped = publisher.dropped
+                self._last_publisher_stats = dict(publisher_stats)
+                self._active_publisher = None
+                if publisher.error is not None and not main_loop_failed:
+                    loop_state = "exception"
+                    loop_error = f"{type(publisher.error).__name__}: {publisher.error}"
                 # 排空后才知道回调是否要求停止：主循环可能同时读到 EOF 或撞上 max_frames，
                 # 此时应以"主动停止"上报，否则前端会把主动停止误判为异常结束。
-                if publisher.stop_requested and loop_state in ("eof", "max_frames"):
+                elif publisher.stop_requested and loop_state in ("eof", "max_frames"):
                     loop_state = "stopped"
             # 必须在 resources.close() 关闭文件句柄前刷出仍在冷却/存续中的事件，
             # 确保中途异常或 Ctrl+C 中断时已确认告警事件同样完整落盘。
@@ -1495,7 +1602,7 @@ class ConflictPerceptionPipeline:
                     loop_error = f"{type(exc).__name__}: {exc}"
             if loop_state in ("interrupt", "exception"):
                 try:
-                    self._write_summary_file(out_dir, {
+                    failed_summary = {
                         "schema_version": 1,
                         "status": "interrupted" if loop_state == "interrupt" else "failed",
                         "stop_reason": loop_state,
@@ -1512,7 +1619,10 @@ class ConflictPerceptionPipeline:
                         "max_observed_speed_kmh": round(max_observed_speed_kmh, 1),
                         "live_reconnect_count": live_reconnect_count,
                         "live_dropped_frames": live_dropped_frames,
-                    })
+                    }
+                    if publisher_stats:
+                        failed_summary["publisher"] = publisher_stats
+                    self._write_summary_file(out_dir, failed_summary)
                 except Exception:
                     pass
             if show_window:
@@ -1611,7 +1721,11 @@ class ConflictPerceptionPipeline:
             raise ValueError("离线轨迹复盘仅支持非空本地视频文件同步渲染，不支持摄像头索引或实时推流")
 
         tracks_file = Path(tracks_path).expanduser().resolve()
-        self._latest_frame_snapshot = None
+        with self._snapshot_lock:
+            self._latest_frame_snapshot = None
+            self._snapshot_by_frame.clear()
+        self._active_publisher = None
+        self._last_publisher_stats = None
         out_dir = Path(output_dir).expanduser().resolve()
         out_dir.mkdir(parents=True, exist_ok=True)
         init_started_at = time.perf_counter()

@@ -1342,7 +1342,19 @@ class TestStandaloneDesktopHost(unittest.TestCase):
         self.assertIn("--surface-hairline-top: inset 0 1px 0 var(--surface-hairline-top-color);", styles)
         self.assertIn("light-dark(rgba(255, 255, 255, 0.72), rgba(255, 255, 255, 0.06))", styles)
         self.assertIn(".table-jump-btn", styles)
+        self.assertNotIn('id="live-media-caption"', html)
+        self.assertIn('id="history-source-label" class="meta-tag mono" hidden', html)
+        self.assertNotIn("#live-frame-canvas", styles)
+        self.assertNotIn("#live-media-caption", styles)
+        self.assertIn("#monitor-react-root img", styles)
+        self.assertIn("object-fit: contain !important;", styles)
+        self.assertIn('html[data-theme="light"] #monitor-react-root', styles)
+        self.assertIn("--cm-surface:", styles)
+        self.assertIn("--cm-ink:", styles)
+        self.assertIn("overflow-wrap: anywhere;", styles)
+        self.assertIn("#history-source-label:empty", styles)
 
+        self.assertNotIn("liveMediaCaption", app_js)
         self.assertIn("widgets.roadTwin.setConfig", app_js)
         self.assertIn("getPipelineStageDetail", app_js)
         self.assertIn("getActivePipelineConfig", app_js)
@@ -1722,6 +1734,8 @@ function makeNode(tag) {
     className: "",
     dataset: {},
     children: [],
+    parentNode: null,
+    get options() { return node.children; },
     style: { setProperty: () => {} },
     classList: {
       add: (...c) => c.forEach((x) => classes.add(x)),
@@ -1733,11 +1747,17 @@ function makeNode(tag) {
     getAttribute: (k) => (k in attrs ? attrs[k] : null),
     removeAttribute: (k) => { delete attrs[k]; },
     appendChild: (ch) => {
-      if (ch && ch._isFrag) node.children.push(...ch.children);
-      else node.children.push(ch);
+      if (ch && ch._isFrag) {
+        ch.children.forEach((x) => { if (x) x.parentNode = node; });
+        node.children.push(...ch.children);
+      } else {
+        if (ch && typeof ch === "object") ch.parentNode = node;
+        node.children.push(ch);
+      }
       return ch;
     },
     removeChild: (ch) => {
+      if (ch && typeof ch === "object" && ch.parentNode === node) ch.parentNode = null;
       node.children = node.children.filter((x) => x !== ch);
     },
     addEventListener: (ev, fn) => { (listeners[ev] = listeners[ev] || []).push(fn); },
@@ -1760,7 +1780,9 @@ for (const nid of [
   "sidebar-nav", "view-title", "view-subtitle", "replay-scrubber",
   "replay-frame-label", "replay-media-caption", "replay-frame-img", "replay-video",
   "replay-sim-canvas", "twin-counts", "kpi-frames-meta", "kpi-speed-meta",
-  "live-mjpeg-img", "live-media-caption", "live-job-status-text", "btn-stop-job",
+  "monitor-react-root", "live-job-status-text", "btn-stop-job",
+  "job-weights", "btn-job-weights-save", "job-weights-hint", "job-dialog",
+  "job-speed-limit", "toast-region",
   "badge-speed-model", "badge-conflict-model", "badge-vru-model", "twin-mode-label",
   "calib-valid-badge", "calib-rmse-val", "calib-inliers-val", "btn-calib-preview",
   "calib-width-m", "calib-length-m", "calib-name", "calib-use-ransac", "calib-error",
@@ -1787,14 +1809,21 @@ let simPerfMs = 0;
 let rafQueue = [];
 let rafSeq = 0;
 let latestSpeedChart = null;
+const headNode = makeNode("head");
+const bodyNode = makeNode("body");
 const sandbox = {
   console,
   performance: { now: () => simPerfMs },
   document: {
     readyState: "loading",
     documentElement: makeNode("html"),
+    head: headNode,
+    body: bodyNode,
     getElementById: getEl,
-    querySelector: (sel) => (sel.startsWith("#") ? getEl(sel.slice(1)) : makeNode("div")),
+    querySelector: (sel) => {
+      if (sel === "dialog[open]") return byId["job-dialog"].open ? byId["job-dialog"] : null;
+      return sel.startsWith("#") ? getEl(sel.slice(1)) : makeNode("div");
+    },
     querySelectorAll: () => [],
     createElement: makeNode,
     createDocumentFragment: () => ({ _isFrag: true, children: [], appendChild(c) { this.children.push(c); } }),
@@ -1808,10 +1837,10 @@ const sandbox = {
   clearTimeout: () => {},
   setInterval: () => 1,
   clearInterval: () => {},
-  fetch: (url) => {
+  fetch: (url, opts) => {
     fetchCalls.push(url);
     const handler = fetchRoutes[url];
-    if (typeof handler === "function") return handler(url);
+    if (typeof handler === "function") return handler(url, opts);
     return Promise.resolve({ ok: true, status: 200, text: () => Promise.resolve("{}") });
   },
   CampusMotion: {
@@ -1908,10 +1937,15 @@ dom.sidebarModeText = byId["sidebar-mode-text"];
 dom.sidebarTargetText = byId["sidebar-target-text"];
 dom.btnTwinPause = byId["btn-twin-pause"];
 dom.pipelineStageDetail = byId["pipeline-stage-detail"];
-dom.liveMjpegImg = byId["live-mjpeg-img"];
-dom.liveMediaCaption = byId["live-media-caption"];
+dom.monitorReactRoot = byId["monitor-react-root"];
 dom.liveJobStatusText = byId["live-job-status-text"];
 dom.btnStopJob = byId["btn-stop-job"];
+dom.jobWeights = byId["job-weights"];
+dom.btnJobWeightsSave = byId["btn-job-weights-save"];
+dom.jobWeightsHint = byId["job-weights-hint"];
+dom.jobDialog = byId["job-dialog"];
+dom.jobSpeedLimit = byId["job-speed-limit"];
+dom.toastRegion = byId["toast-region"];
 
 async function runChecks() {
   // 1) 超过 5,000 行截断回放：先进入加载态并自动请求区间接口，不渲染虚假 0 目标/L0
@@ -2253,6 +2287,143 @@ async function runChecks() {
   await hook.ensureReplayFrameWindow(dsCap, 0, hook.state.replayReqToken);
   if (!hook.isReplayFrameLoaded(dsCap, 1) || !(dsCap.cappedFrames && dsCap.cappedFrames[0])) {
     throw new Error("Expected capped frame 0 not to block frame 1 loading");
+  }
+
+  // 13) enterLiveJobMode 传递 window.location.origin；preserveFrame=true 保留孤岛绑定；离开 live 模式才 unbind
+  const boundCalls = [];
+  let unbindCalls = 0;
+  sandbox.window.location = { origin: "https://campus.local:8443", host: "campus.local:8443" };
+  sandbox.window.CampusMotionMonitorIsland = {
+    bind: (jid, h) => { boundCalls.push([jid, h]); },
+    unbind: () => { unbindCalls += 1; }
+  };
+  fetchRoutes["/api/jobs/job-origin"] = () => Promise.resolve({
+    ok: true, status: 200,
+    text: () => Promise.resolve(JSON.stringify({ job_id: "job-origin", status: "running", frames_processed: 5, latest_timestamp_s: 0.2 }))
+  });
+  fetchRoutes["/api/jobs/job-origin/alerts?since=0&limit=100"] = () => Promise.resolve({
+    ok: true, status: 200, text: () => Promise.resolve(JSON.stringify({ alerts: [] }))
+  });
+  hook.enterLiveJobMode({ job_id: "job-origin", status: "queued" }, {});
+  if (boundCalls.length !== 1 || boundCalls[0][0] !== "job-origin" || boundCalls[0][1] !== "https://campus.local:8443") {
+    throw new Error("Expected bindMonitorIsland to receive window.location.origin, got: " + JSON.stringify(boundCalls));
+  }
+  const unbindBeforeStop = unbindCalls;
+  hook.stopLiveJobPolling({ preserveFrame: true });
+  if (unbindCalls !== unbindBeforeStop) {
+    throw new Error("stopLiveJobPolling({preserveFrame:true}) must keep monitorIsland bound");
+  }
+  hook.setMonitorMode("simulation");
+  if (unbindCalls !== unbindBeforeStop + 1) {
+    throw new Error("Leaving live mode must unbind monitorIsland");
+  }
+
+  // 14) ensureMonitorIslandLoaded: link.onerror 不重置 jsLoading，script.onerror 提示失败
+  hook.monitorIsland.loaded = false;
+  hook.monitorIsland.loading = false;
+  hook.monitorIsland.jsLoading = false;
+  hook.monitorIsland.cssLoading = false;
+  hook.monitorIsland.cssLoaded = false;
+  hook.monitorIsland.api = null;
+  delete sandbox.window.CampusMotionMonitorIsland;
+  headNode.children = [];
+  hook.ensureMonitorIslandLoaded();
+  const linkTag = headNode.children.find((el) => el.rel === "stylesheet");
+  const scriptTag = headNode.children.find((el) => el.type === "module");
+  if (!linkTag || !scriptTag) {
+    throw new Error("Expected monitor.css link and monitor.js script appended to document.head");
+  }
+  linkTag.onerror();
+  if (!hook.monitorIsland.jsLoading || !hook.monitorIsland.loading) {
+    throw new Error("link.onerror must not reset jsLoading/loading while script is in flight");
+  }
+  const childCountBeforeDup = headNode.children.length;
+  hook.ensureMonitorIslandLoaded();
+  if (headNode.children.length !== childCountBeforeDup) {
+    throw new Error("Duplicate island tags injected while script was still loading");
+  }
+  scriptTag.onerror();
+  if (hook.monitorIsland.jsLoading || hook.monitorIsland.loading || dom.liveJobStatusText.textContent.indexOf("加载失败") < 0) {
+    throw new Error("script.onerror should clear loading and surface failure text: " + dom.liveJobStatusText.textContent);
+  }
+
+  // 15) latest_twin 存在实时风险时，同一轮询周期不被 quietPolls>=3 立刻清零闪烁
+  sandbox.window.CampusMotionMonitorIsland = { bind: () => {}, unbind: () => {} };
+  hook.enterLiveJobMode({ job_id: "job-flicker", status: "running" }, {});
+  hook.state.liveJob.quietPolls = 2;
+  fetchRoutes["/api/jobs/job-flicker"] = () => Promise.resolve({
+    ok: true, status: 200,
+    text: () => Promise.resolve(JSON.stringify({
+      job_id: "job-flicker",
+      status: "running",
+      frames_processed: 12,
+      latest_timestamp_s: 0.4,
+      latest_twin: {
+        frameIndex: 12,
+        timestampS: 0.4,
+        maxSpeedKmh: 36.0,
+        minTtcS: 1.5,
+        riskLevel: 2,
+        vehicles: [{ trackId: 1, kind: "car", speedKmh: 36.0, riskLevel: 2 }],
+        vrus: [],
+        conflicts: [{ vehTrackId: 1, pedTrackId: 2, riskLevel: 2 }]
+      }
+    }))
+  });
+  fetchRoutes["/api/jobs/job-flicker/alerts?since=0&limit=100"] = () => Promise.resolve({
+    ok: true, status: 200, text: () => Promise.resolve(JSON.stringify({ alerts: [] }))
+  });
+  await hook.pollLiveJobState();
+  if (hook.state.liveJob.activeAlertsCount !== 1 || hook.state.liveJob.quietPolls !== 0 || widgets.kpiActiveAlerts.val !== 1) {
+    throw new Error(
+      "Provisional latest_twin risk was wiped by quietPolls: activeAlerts=" +
+      hook.state.liveJob.activeAlertsCount + " quietPolls=" + hook.state.liveJob.quietPolls
+    );
+  }
+  hook.setMonitorMode("simulation");
+
+  // 16) applyTheme 同步 #monitor-react-root 的 .dark 类；离线降级不误报缺权重提示
+  hook.applyTheme("light");
+  if (dom.monitorReactRoot.classList.contains("dark")) {
+    throw new Error("Light theme must remove .dark class on #monitor-react-root");
+  }
+  hook.applyTheme("dark");
+  if (!dom.monitorReactRoot.classList.contains("dark")) {
+    throw new Error("Dark theme must restore .dark class on #monitor-react-root");
+  }
+  hook.applySystemInfo({ weights: [] });
+  if (!dom.jobWeightsHint.hidden) {
+    throw new Error("Expected #job-weights-hint hidden when settings is omitted");
+  }
+  hook.applySystemInfo({ weights: [], settings: { weights_ready: false } });
+  if (dom.jobWeightsHint.hidden) {
+    throw new Error("Expected #job-weights-hint visible when weights_ready === false");
+  }
+
+  // 17) #btn-job-weights-save 选择默认空值("")时发送 { weights_path: null } 并把 toast 挂入打开的 dialog
+  let savedSettingsBody = null;
+  dom.jobDialog.open = true;
+  dom.jobWeights.value = "";
+  fetchRoutes["/api/settings"] = (_url, opts) => {
+    savedSettingsBody = JSON.parse(opts.body);
+    return Promise.resolve({
+      ok: true, status: 200,
+      text: () => Promise.resolve(JSON.stringify({ weights_path: null, resolved_weights: "weights/auto.pt", weights_ready: true }))
+    });
+  };
+  fetchRoutes["/api/system/info"] = () => Promise.resolve({
+    ok: true, status: 200,
+    text: () => Promise.resolve(JSON.stringify({ weights: ["weights/auto.pt"], settings: { weights_ready: true, resolved_weights: "weights/auto.pt" } }))
+  });
+  await hook.saveDefaultWeights();
+  if (!savedSettingsBody || savedSettingsBody.weights_path !== null) {
+    throw new Error("Expected weights_path: null when clearing default weights, got: " + JSON.stringify(savedSettingsBody));
+  }
+  if (dom.toastRegion.parentNode !== dom.jobDialog) {
+    throw new Error("Expected toastRegion mounted inside open dialog for Top Layer visibility");
+  }
+  if (dom.jobWeightsHint.hidden || dom.jobWeightsHint.textContent.indexOf("已清除") < 0) {
+    throw new Error("Expected inline feedback in #job-weights-hint after clearing weights, got: " + dom.jobWeightsHint.textContent);
   }
   console.log("APP_JS_CONTRACTS_OK");
 }

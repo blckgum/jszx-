@@ -43,7 +43,12 @@ from detection.core import DEFAULT_WEIGHTS, is_blank_path
 from tracking.core import DEFAULT_TRACKER
 from .calibration import RoadCalibrator
 from .conflict import RiskLevel
-from .pipeline import ConflictPerceptionPipeline, parse_video_source
+from .pipeline import (
+    ConflictPerceptionPipeline,
+    _configure_live_capture_timeouts,
+    _shrink_capture_buffer,
+    parse_video_source,
+)
 from .policy import DEFAULT_OBJECT_POLICY_CONFIG
 from .settings import SettingsStore
 from .schema import (
@@ -54,6 +59,9 @@ from .schema import (
 )
 
 
+REPO_ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_RUNS_ROOT = REPO_ROOT / "runs" / "analysis"
+DEFAULT_CALIB_PATH = REPO_ROOT / "configs" / "calibration.yaml"
 DEFAULT_WEB_ROOT = Path(__file__).resolve().parent / "web"
 
 _WEB_MIME_TYPES: Dict[str, str] = {
@@ -98,12 +106,17 @@ _ALLOWED_JOB_REQUEST_KEYS = frozenset({
     "live_drop_stale_frames",
     "live_reconnect_attempts",
     "live_reconnect_delay_s",
+    "live_stall_timeout_s",
+    "record_video",
     "weights",
     "tracker_config",
     "object_policy_config",
     "fps",
     "device",
     "conf",
+    "iou",
+    "imgsz",
+    "zone_margin_m",
 })
 _DIALOG_LOCK = threading.Lock()
 _VIDEO_STREAM_CHUNK_SIZE = 65536
@@ -279,6 +292,11 @@ class LatestFrameCapture:
             if is_blank_path(capture):
                 raise ValueError("视频输入源不能为空")
             self._cap = cv2.VideoCapture(capture)
+            _shrink_capture_buffer(self._cap)
+            _configure_live_capture_timeouts(
+                self._cap,
+                read_timeout_ms=max(1000, int(round(float(read_timeout_s) * 1000))),
+            )
 
         self._read_timeout_s = float(read_timeout_s)
         self.dropped_frames: int = 0
@@ -290,6 +308,9 @@ class LatestFrameCapture:
         self._has_unread: bool = False
         self._ended: bool = False
         self._released: bool = False
+        self._reader_exited: bool = False
+        self._release_deferred: bool = False
+        self._cap_released: bool = False
         self._reader_error: Optional[Exception] = None
 
         # 守护线程随进程退出，并在 release() 时主动停止。
@@ -313,32 +334,46 @@ class LatestFrameCapture:
         return float("nan")
 
     def _reader_loop(self) -> None:
-        while not self._stop_event.is_set():
-            try:
-                ok, frame = self._cap.read()
-                pts_ms = self._parse_pts_ms(self._cap.get(cv2.CAP_PROP_POS_MSEC)) if (ok and frame is not None) else float("nan")
-            except Exception as exc:
-                with self._cond:
-                    self._reader_error = exc
-                    self._ended = True
-                    self._cond.notify_all()
-                break
-
-            if self._stop_event.is_set():
-                break
-
-            with self._cond:
-                if not ok or frame is None:
-                    self._ended = True
-                    self._cond.notify_all()
+        try:
+            while not self._stop_event.is_set():
+                try:
+                    ok, frame = self._cap.read()
+                    pts_ms = self._parse_pts_ms(self._cap.get(cv2.CAP_PROP_POS_MSEC)) if (ok and frame is not None) else float("nan")
+                except Exception as exc:
+                    with self._cond:
+                        self._reader_error = exc
+                        self._ended = True
+                        self._cond.notify_all()
                     break
-                # 若上一帧尚未被消费者取走即被新帧覆盖，则记为一次丢弃旧帧。
-                if self._has_unread:
-                    self.dropped_frames += 1
-                self._latest_frame = frame
-                self._latest_pts_ms = pts_ms
-                self._has_unread = True
+
+                if self._stop_event.is_set():
+                    break
+
+                with self._cond:
+                    if not ok or frame is None:
+                        self._ended = True
+                        self._cond.notify_all()
+                        break
+                    # 若上一帧尚未被消费者取走即被新帧覆盖，则记为一次丢弃旧帧。
+                    if self._has_unread:
+                        self.dropped_frames += 1
+                    self._latest_frame = frame
+                    self._latest_pts_ms = pts_ms
+                    self._has_unread = True
+                    self._cond.notify_all()
+        finally:
+            should_release = False
+            with self._cond:
+                self._reader_exited = True
+                if self._release_deferred and not self._cap_released:
+                    self._cap_released = True
+                    should_release = True
                 self._cond.notify_all()
+            if should_release:
+                try:
+                    self._cap.release()
+                except Exception:
+                    pass
 
     def read_with_pts(self, timeout_s: Optional[float] = None) -> tuple[bool, Any, float]:
         """原子获取最新可用帧及捕获时刻匹配的 PTS(ms)；无可读帧时返回 (False, None, nan)。"""
@@ -389,7 +424,7 @@ class LatestFrameCapture:
         return bool(self._cap.isOpened())
 
     def release(self) -> None:
-        """幂等停止后台抓帧线程并释放底层采集句柄。"""
+        """幂等停止后台抓帧线程并安全释放底层采集句柄。"""
         with self._cond:
             if self._released:
                 return
@@ -399,10 +434,21 @@ class LatestFrameCapture:
             self._has_unread = False
             self._cond.notify_all()
 
-        # 先等待抓帧线程短时退出再 release 底层 VideoCapture，避免并发释放 C++ 对象。
+        # 先等待抓帧线程短时退出；若线程仍阻塞在底层 read() 中，则把 release() 移交
+        # 给 _reader_loop 的 finally，避免主线程与读线程并发释放同一个 C++ VideoCapture。
         if self._thread.is_alive() and threading.current_thread() is not self._thread:
             self._thread.join(timeout=0.5)
-        self._cap.release()
+
+        should_release = False
+        with self._cond:
+            if not self._cap_released:
+                if not self._reader_exited and threading.current_thread() is not self._thread:
+                    self._release_deferred = True
+                else:
+                    self._cap_released = True
+                    should_release = True
+        if should_release:
+            self._cap.release()
 
     def __enter__(self) -> "LatestFrameCapture":
         return self
@@ -586,9 +632,9 @@ class AnalysisService:
 
     def __init__(
         self,
-        runs_root: str | Path = "runs/analysis",
+        runs_root: str | Path = DEFAULT_RUNS_ROOT,
         *,
-        default_calib: str | Path = "configs/calibration.yaml",
+        default_calib: str | Path = DEFAULT_CALIB_PATH,
         web_root: Optional[str | Path] = None,
         max_alert_queue: int = 200,
         desktop_mode: bool = False,
@@ -1218,14 +1264,16 @@ class AnalysisService:
     def list_presets(self) -> dict:
         """发现本地预置测试视频与标定配置文件，返回供前端一键选用的规范条目。"""
         cwd_resolved = Path.cwd().resolve()
-        label_roots = (cwd_resolved, self.runs_root.parent)
+        label_roots = tuple(dict.fromkeys((cwd_resolved, self.runs_root.parent, REPO_ROOT)))
 
-        video_dirs = (
+        video_dirs = tuple(dict.fromkeys((
             self.runs_root.parent / "tracking-fixtures",
             self.runs_root.parent / "demo_videos",
             cwd_resolved / "runs" / "tracking-fixtures",
             cwd_resolved / "data" / "demo_videos",
-        )
+            REPO_ROOT / "runs" / "tracking-fixtures",
+            REPO_ROOT / "data" / "demo_videos",
+        )))
         seen_videos: Dict[Path, dict] = {}
         for vdir in video_dirs:
             if not vdir.is_dir():
@@ -1388,8 +1436,9 @@ class AnalysisService:
         include_cyclist_vru: bool = False,
         compensate_anchor_bias: bool = False,
         live_drop_stale_frames: bool = False,
-        live_reconnect_attempts: int = 3,
+        live_reconnect_attempts: int = -1,
         live_reconnect_delay_s: float = 1.0,
+        live_stall_timeout_s: float = 2.0,
         record_video: Optional[bool] = None,
         weights: Optional[str] = None,
         tracker_config: str = str(DEFAULT_TRACKER),
@@ -1397,6 +1446,9 @@ class AnalysisService:
         fps: Optional[float] = None,
         device: Optional[str] = None,
         conf: Optional[float] = None,
+        iou: float = 0.7,
+        imgsz: int = 640,
+        zone_margin_m: float = 2.0,
         pipeline_factory: Optional[Callable[..., Any]] = None,
     ) -> dict:
         """校验参数并在后台线程启动实时/离线视频冲突感知作业。"""
@@ -1407,6 +1459,28 @@ class AnalysisService:
             type(conf) not in (int, float) or not math.isfinite(conf) or not (0 < conf <= 1)
         ):
             raise ValueError("conf 必须在 (0, 1] 区间")
+        if type(iou) not in (int, float) or not math.isfinite(iou) or not (0 < iou <= 1):
+            raise ValueError("iou 必须在 (0, 1] 区间")
+        if type(imgsz) is not int or imgsz <= 0:
+            raise ValueError("imgsz 必须是正整数")
+        if type(zone_margin_m) not in (int, float) or not math.isfinite(zone_margin_m) or zone_margin_m < 0:
+            raise ValueError("zone_margin_m 必须为有限非负数")
+        if type(live_reconnect_attempts) is not int or live_reconnect_attempts < -1:
+            raise ValueError("live_reconnect_attempts 必须是 >= -1 的整数")
+        if (
+            type(live_reconnect_delay_s) not in (int, float)
+            or not math.isfinite(live_reconnect_delay_s)
+            or live_reconnect_delay_s < 0
+        ):
+            raise ValueError("live_reconnect_delay_s 必须为有限非负数")
+        if (
+            type(live_stall_timeout_s) not in (int, float)
+            or not math.isfinite(live_stall_timeout_s)
+            or live_stall_timeout_s <= 0
+        ):
+            raise ValueError("live_stall_timeout_s 必须为有限正数")
+        if record_video is not None and type(record_video) is not bool:
+            raise ValueError("record_video 必须是布尔值或 None")
         if device is not None and (not isinstance(device, str) or not device.strip()):
             raise ValueError("device 必须为非空字符串或 None")
         if output_dir is not None and (is_blank_path(output_dir) or type(output_dir) is bool):
@@ -1443,6 +1517,9 @@ class AnalysisService:
             speed_limit_kmh=speed_limit_kmh,
             device=device,
             conf=conf,
+            iou=iou,
+            imgsz=imgsz,
+            zone_margin_m=zone_margin_m,
             fps=fps,
             object_policy_config=object_policy_config,
             speed_model=speed_model,
@@ -1453,6 +1530,7 @@ class AnalysisService:
             live_drop_stale_frames=live_drop_stale_frames,
             live_reconnect_attempts=live_reconnect_attempts,
             live_reconnect_delay_s=live_reconnect_delay_s,
+            live_stall_timeout_s=live_stall_timeout_s,
             record_video=record_video,
         )
 
@@ -1489,7 +1567,11 @@ class AnalysisService:
                 )
                 if ok:
                     jpeg_bytes = encoded.tobytes()
-            twin_snap = getattr(pipeline, "_latest_frame_snapshot", None)
+            get_snap = getattr(pipeline, "get_frame_snapshot", None)
+            if callable(get_snap):
+                twin_snap = get_snap(frame_idx)
+            else:
+                twin_snap = getattr(pipeline, "_latest_frame_snapshot", None)
             with job.cond:
                 job.frames_processed = frame_idx + 1
                 if _is_finite_real(timestamp_s):
@@ -1568,12 +1650,21 @@ class AnalysisService:
         items: List[dict] = []
         for job in jobs:
             latency: dict = {}
+            publisher_stats: Optional[dict] = None
             pipeline = getattr(job, "pipeline", None)
             if pipeline is not None:
                 try:
                     latency = pipeline.latest_latency_ms()
                 except Exception:
                     latency = {}
+                get_pub_stats = getattr(pipeline, "latest_publisher_stats", None)
+                if callable(get_pub_stats):
+                    try:
+                        raw_pub = get_pub_stats()
+                        if isinstance(raw_pub, dict):
+                            publisher_stats = raw_pub
+                    except Exception:
+                        publisher_stats = None
             with job.cond:
                 items.append({
                     "job_id": job.job_id,
@@ -1581,6 +1672,7 @@ class AnalysisService:
                     "frames_processed": job.frames_processed,
                     "latest_timestamp_s": job.latest_timestamp_s,
                     "latency_ms": latency,
+                    "publisher": publisher_stats,
                 })
         return {
             "jobs": items,
@@ -1706,25 +1798,39 @@ class AnalysisService:
         *,
         after_seq: int = 0,
         timeout_s: float = 1.0,
+        include_timeout: bool = False,
     ) -> Optional[dict]:
         """阻塞等待比 after_seq 更新的渲染帧。
 
         返回 ``{"seq", "jpeg", "frame_index", "timestamp_s", "status"}``；作业已结束且没有
-        更新的帧时返回 None，供 WebSocket 端点判定收尾。帧数据与 MJPEG 通道共用同一个
-        单槽（``latest_jpeg`` + ``frame_seq``），因此两条通道永远不会互相阻塞或重复编码。
+        更新的帧时返回 None，供 WebSocket 端点判定收尾。当 ``include_timeout=True`` 时，
+        若作业仍在 ``queued``/``running`` 且等待超时，返回 ``{"timed_out": True, ...}``
+        以区分"等待中超时"与"任务已结束"。帧数据与 MJPEG 通道共用同一个单槽
+        （``latest_jpeg`` + ``frame_seq``），因此两条通道永远不会互相阻塞或重复编码。
         """
         if type(after_seq) is not int or after_seq < 0:
             raise ValueError("after_seq 必须是非负整数")
-        if not isinstance(timeout_s, (int, float)) or not timeout_s > 0:
+        if not _is_finite_real(timeout_s) or not float(timeout_s) > 0.0:
             raise ValueError("timeout_s 必须是正数")
         job = self._get_job_obj(job_id)
+        deadline = time.monotonic() + float(timeout_s)
         with job.cond:
             while job.frame_seq <= after_seq:
                 if job.status in ("completed", "stopped", "failed") or job.stop_event.is_set():
                     return None
-                if not job.cond.wait(timeout=timeout_s):
-                    if job.frame_seq <= after_seq:
-                        return None
+                remaining = deadline - time.monotonic()
+                if remaining <= 0.0:
+                    if include_timeout:
+                        return {
+                            "seq": after_seq,
+                            "jpeg": None,
+                            "frame_index": job.frames_processed,
+                            "timestamp_s": job.latest_timestamp_s,
+                            "status": job.status,
+                            "timed_out": True,
+                        }
+                    return None
+                job.cond.wait(timeout=remaining)
             return {
                 "seq": job.frame_seq,
                 "jpeg": job.latest_jpeg,
@@ -1737,7 +1843,12 @@ class AnalysisService:
         """扫描仓库根目录、weights/ 与 checkpoints/ 下的 .pt 模型权重文件。"""
         repo_root = Path(__file__).resolve().parents[1]
         cwd_resolved = Path.cwd().resolve()
-        scan_bases = list(dict.fromkeys((repo_root, cwd_resolved, self.runs_root.parent)))
+        extra_bases: List[Path] = [repo_root, cwd_resolved, self.runs_root.parent]
+        if self.runs_root.parent.name.lower() == "runs":
+            extra_bases.append(self.runs_root.parent.parent)
+        if getattr(sys, "frozen", False):
+            extra_bases.append(Path(sys.executable).resolve().parent)
+        scan_bases = list(dict.fromkeys(extra_bases))
         label_roots = tuple(scan_bases)
         seen: Dict[Path, dict] = {}
 
@@ -2803,6 +2914,8 @@ def create_fastapi_app(service: Optional[AnalysisService] = None):
 
     async def _read_fastapi_json(request: Request) -> dict:
         raw = await request.body()
+        if len(raw) > 1_048_576:
+            raise ValueError("请求体大小超出允许范围")
         if not raw:
             return {}
         body = json.loads(raw.decode("utf-8"), parse_constant=_reject_json_constant)
@@ -3132,10 +3245,8 @@ def create_fastapi_app(service: Optional[AnalysisService] = None):
     @app.post("/api/jobs")
     async def create_job(request: Request):
         try:
-            raw = await request.body()
-            body = json.loads(raw.decode("utf-8"), parse_constant=_reject_json_constant)
-            _reject_non_finite_tree(body, "request_body")
-            if not isinstance(body, dict) or "source" not in body:
+            body = await _read_fastapi_json(request)
+            if "source" not in body:
                 raise ValueError("请求体必须是包含 source 字段的 JSON 对象")
             unknown = set(body.keys()) - _ALLOWED_JOB_REQUEST_KEYS
             if unknown:
@@ -3221,11 +3332,20 @@ def create_fastapi_app(service: Optional[AnalysisService] = None):
         cursor = 0
         try:
             while True:
+                client_state = getattr(websocket, "client_state", None)
+                if client_state is not None and getattr(client_state, "name", "") == "DISCONNECTED":
+                    break
                 payload = await asyncio.to_thread(
-                    svc.wait_latest_frame, job_id, after_seq=cursor, timeout_s=1.0
+                    svc.wait_latest_frame,
+                    job_id,
+                    after_seq=cursor,
+                    timeout_s=1.0,
+                    include_timeout=True,
                 )
                 if payload is None:
                     break
+                if payload.get("timed_out"):
+                    continue
                 cursor = payload["seq"]
                 if payload["jpeg"]:
                     await websocket.send_bytes(payload["jpeg"])
@@ -3248,14 +3368,14 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument(
         "--runs-root",
         type=str,
-        default="runs/analysis",
-        help="历史运行结果根目录，默认 runs/analysis",
+        default=str(DEFAULT_RUNS_ROOT),
+        help="历史运行结果根目录，默认 <repo>/runs/analysis",
     )
     parser.add_argument(
         "--default-calib",
         type=str,
-        default="configs/calibration.yaml",
-        help="默认标定 YAML 配置路径，默认 configs/calibration.yaml",
+        default=str(DEFAULT_CALIB_PATH),
+        help="默认标定 YAML 配置路径，默认 <repo>/configs/calibration.yaml",
     )
     parser.add_argument(
         "--host",

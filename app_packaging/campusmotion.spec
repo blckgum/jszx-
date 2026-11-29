@@ -10,7 +10,7 @@ CampusMotion 打包配置 (PyInstaller Spec)
 
 构建命令（见 scripts/build_exe.ps1）::
 
-    pyinstaller --noconfirm --clean packaging/campusmotion.spec
+    pyinstaller --noconfirm --clean app_packaging/campusmotion.spec
 
 可选依赖策略：
   fastapi / uvicorn 若已安装则打进包（启用 WebSocket 帧推流），
@@ -20,6 +20,7 @@ CampusMotion 打包配置 (PyInstaller Spec)
 from __future__ import annotations
 
 import importlib.util
+import os
 import sys
 from pathlib import Path
 
@@ -59,6 +60,9 @@ hiddenimports = [
 if importlib.util.find_spec("fastapi") is not None:
     hiddenimports += ["fastapi", "starlette", "starlette.routing", "anyio"]
     hiddenimports += collect_submodules("uvicorn")
+    for ws_pkg in ("websockets", "wsproto"):
+        if importlib.util.find_spec(ws_pkg) is not None:
+            hiddenimports += collect_submodules(ws_pkg)
 else:
     print("[spec] 未检测到 fastapi/uvicorn，产物将只支持 --backend stdlib（MJPEG 兜底）")
 
@@ -117,7 +121,7 @@ exe = EXE(  # noqa: F821 - PyInstaller 注入
     bootloader_ignore_signals=False,
     strip=False,
     upx=False,
-    console=False,  # 双击不弹黑框；排查问题可用 --console 重新构建
+    console=(os.environ.get("CM_CONSOLE", "").strip() == "1"),  # 双击不弹黑框；排查问题可用 build_exe.ps1 -Console 重新构建
     disable_windowed_traceback=False,
 )
 

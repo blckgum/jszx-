@@ -865,19 +865,6 @@ p {
   display: block;
 }
 
-/* 实时帧流 canvas：叠在 MJPEG 兜底 <img> 上，按画布内在尺寸等比缩放（等效 object-fit: contain），
-   避免 WebSocket 帧比例与舞台比例不同时被拉伸。 */
-#live-frame-canvas {
-  position: absolute;
-  left: 50%;
-  top: 50%;
-  transform: translate(-50%, -50%);
-  width: auto;
-  height: auto;
-  max-width: 100%;
-  max-height: 100%;
-}
-
 .media-caption {
   position: absolute;
   left: var(--space-3);
@@ -1772,6 +1759,18 @@ dialog.drawer-dialog[open] {
   color: var(--text-secondary);
 }
 
+.field-hint[data-tone="ok"] {
+  color: var(--safe-text);
+}
+
+.field-hint[data-tone="warn"] {
+  color: var(--accent-text);
+}
+
+.field-hint[data-tone="error"] {
+  color: var(--critical-text);
+}
+
 input.form-control:not([type="range"]):user-invalid {
   border-color: var(--critical);
 }
@@ -2257,6 +2256,7 @@ input.form-control:not([type="range"]):user-invalid {
   align-items: center;
   justify-content: space-between;
   gap: var(--space-3);
+  max-width: 100%;
   padding: var(--space-3) var(--space-4);
   border-radius: var(--radius-inner);
   border: 1px solid var(--border-strong);
@@ -2267,8 +2267,11 @@ input.form-control:not([type="range"]):user-invalid {
 }
 
 .toast-text {
+  flex: 1 1 auto;
   min-width: 0;
   line-height: 1.45;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .toast-actions {
@@ -2613,6 +2616,10 @@ input.form-control:not([type="range"]):user-invalid {
   }
 }
 
+#history-source-label:empty {
+  display: none;
+}
+
 /* 实时轨迹分析孤岛（React + shadcn 构建产物挂载点）
    孤岛独占实时视口：视频帧与轨迹双栏都由它渲染，宿主不再有 <img>/<canvas>。 */
 #viewport-live-panel {
@@ -2623,17 +2630,66 @@ input.form-control:not([type="range"]):user-invalid {
   padding: 0;
 }
 
-#viewport-live-panel > #live-media-caption {
-  bottom: 0;
-  left: 0;
-}
-
 #monitor-react-root {
   width: 100%;
   min-height: 420px;
   border-radius: var(--radius-inner);
   overflow: hidden;
-  background: var(--surface-2, #11161d);
+  background: var(--bg-stage);
+}
+
+html[data-theme="light"] #monitor-react-root {
+  color-scheme: light;
+  --cm-canvas: #f7f7f8;
+  --cm-surface: #ffffff;
+  --cm-surface-2: #f4f4f5;
+  --cm-line: rgba(23, 23, 23, 0.10);
+  --cm-line-2: rgba(23, 23, 23, 0.18);
+  --cm-ink: #171717;
+  --cm-ink-2: #525252;
+  --cm-ink-3: #636369;
+  --cm-accent: #925a00;
+  --cm-accent-ink: #ffffff;
+  --cm-r3: #c83237;
+  --cm-r2: #b45309;
+  --cm-r1: #925a00;
+  --cm-ok: #157347;
+}
+
+html[data-theme="light"] #monitor-react-root .cm-live {
+  background: var(--accent-soft);
+  border-color: rgba(146, 90, 0, 0.38);
+}
+
+html[data-theme="light"] #monitor-react-root tr:hover {
+  background-color: rgba(23, 23, 23, 0.035);
+}
+
+#monitor-react-root img {
+  object-fit: contain !important;
+}
+
+#monitor-react-root .overflow-auto {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+#monitor-react-root table th,
+#monitor-react-root table td {
+  padding-inline: 6px;
+  white-space: nowrap;
+  font-size: 11px;
+}
+
+#monitor-react-root table th {
+  width: auto;
+}
+
+@media (max-width: 640px) {
+  #monitor-react-root .grid-cols-4 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px 12px;
+  }
 }
 
 #monitor-react-root:empty::after {

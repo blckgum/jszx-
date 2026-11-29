@@ -778,6 +778,114 @@ class TestPipelineObbAndRtspReconnect(unittest.TestCase):
                     overlaps = not (ra[2] <= rb[0] or ra[0] >= rb[2] or ra[3] <= rb[1] or ra[1] >= rb[3])
                     self.assertFalse(overlaps)
 
+    def test_infinite_reconnect_stops_immediately_on_stop_event(self):
+        import threading
+        import time as time_mod
+
+        calib = _sample_calibrator()
+        good_frame = np.zeros((64, 64, 3), dtype=np.uint8)
+        cap1 = mock.Mock()
+        cap1.isOpened.return_value = True
+        cap1.get.side_effect = lambda p: {
+            cv2.CAP_PROP_FPS: 25.0,
+            cv2.CAP_PROP_FRAME_WIDTH: 64.0,
+            cv2.CAP_PROP_FRAME_HEIGHT: 64.0,
+        }.get(p, 0.0)
+        cap1.read.side_effect = [(True, good_frame), (False, None)]
+
+        cap2 = mock.Mock()
+        cap2.isOpened.return_value = False
+
+        stop_evt = threading.Event()
+        fake_session = _make_fake_session_with_tracks(lambda: [])
+
+        def _after_first_frame(frame_idx, ts, frame):
+            stop_evt.set()
+            return True
+
+        pipe = ConflictPerceptionPipeline(
+            calibrator=calib,
+            live_reconnect_attempts=-1,
+            live_reconnect_delay_s=5.0,
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "stop_reconnect"
+            t0 = time_mod.perf_counter()
+            with (
+                mock.patch("analysis.pipeline.cv2.VideoCapture", side_effect=[cap1, cap2]),
+                mock.patch("analysis.pipeline.TrackingSession", return_value=fake_session),
+            ):
+                summary = pipe.process_video(
+                    "rtsp://127.0.0.1:8554/live",
+                    out_dir,
+                    frame_callback=_after_first_frame,
+                    stop_event=stop_evt,
+                    async_publish=False,
+                )
+            elapsed = time_mod.perf_counter() - t0
+
+        self.assertLess(elapsed, 1.5)
+        self.assertEqual(summary["status"], "ok")
+        self.assertEqual(summary["stop_reason"], "stopped")
+        self.assertEqual(summary["frames_processed"], 1)
+
+        # 验证 _reconnect_live_capture 内部在 stop_event.wait 期间也能被打断
+        stop_evt2 = threading.Event()
+        cap_fail = mock.Mock()
+        cap_fail.isOpened.return_value = False
+        holder = [cap_fail]
+        timer = threading.Timer(0.05, stop_evt2.set)
+        timer.start()
+        try:
+            t1 = time_mod.perf_counter()
+            ok_re, fr_re = pipe._reconnect_live_capture(
+                holder, "rtsp://127.0.0.1:8554/live", "rtsp://127.0.0.1:8554/live", 64, 64, stop_event=stop_evt2
+            )
+            elapsed2 = time_mod.perf_counter() - t1
+        finally:
+            timer.cancel()
+        self.assertFalse(ok_re)
+        self.assertIsNone(fr_re)
+        self.assertLess(elapsed2, 1.5)
+
+    def test_async_publisher_error_persists_failed_summary_before_reraising(self):
+        calib = _sample_calibrator()
+        good_frame = np.zeros((64, 64, 3), dtype=np.uint8)
+        cap = mock.Mock()
+        cap.isOpened.return_value = True
+        cap.get.side_effect = lambda p: {
+            cv2.CAP_PROP_FPS: 25.0,
+            cv2.CAP_PROP_FRAME_WIDTH: 64.0,
+            cv2.CAP_PROP_FRAME_HEIGHT: 64.0,
+        }.get(p, 0.0)
+        cap.read.return_value = (True, good_frame)
+        fake_session = _make_fake_session_with_tracks(lambda: [])
+
+        def _boom_cb(idx, ts, frame):
+            raise RuntimeError("publisher callback exploded")
+
+        pipe = ConflictPerceptionPipeline(calibrator=calib, live_reconnect_attempts=0)
+        with tempfile.TemporaryDirectory() as tmp:
+            out_dir = Path(tmp) / "pub_fail"
+            with (
+                mock.patch("analysis.pipeline.cv2.VideoCapture", return_value=cap),
+                mock.patch("analysis.pipeline.TrackingSession", return_value=fake_session),
+            ):
+                with self.assertRaisesRegex(RuntimeError, "publisher callback exploded"):
+                    pipe.process_video(
+                        "rtsp://127.0.0.1:8554/live",
+                        out_dir,
+                        frame_callback=_boom_cb,
+                        max_frames=3,
+                        async_publish=True,
+                    )
+            summary_path = out_dir / "summary.json"
+            self.assertTrue(summary_path.is_file())
+            failed = load_json_strict(summary_path)
+            self.assertEqual(failed["status"], "failed")
+            self.assertEqual(failed["stop_reason"], "exception")
+            self.assertIn("publisher callback exploded", failed["error"])
+
 
 if __name__ == "__main__":
     unittest.main()

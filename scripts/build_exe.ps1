@@ -57,11 +57,19 @@ foreach ($p in @("build", "dist")) {
 }
 
 Write-Host "[5/5] 执行 PyInstaller" -ForegroundColor Cyan
-$args = @("--noconfirm", "--clean", "--distpath", (Join-Path $repoRoot "dist"), "--workpath", (Join-Path $repoRoot "build"))
-if ($Console) { $args += "--console" }
-$args += "app_packaging/campusmotion.spec"
-& $Python -m PyInstaller @args
-if ($LASTEXITCODE -ne 0) { throw "PyInstaller 构建失败（退出码 $LASTEXITCODE）" }
+$pyInstallerArgs = @("--noconfirm", "--clean", "--distpath", (Join-Path $repoRoot "dist"), "--workpath", (Join-Path $repoRoot "build"), "app_packaging/campusmotion.spec")
+$prevConsole = $env:CM_CONSOLE
+$env:CM_CONSOLE = if ($Console) { "1" } else { "0" }
+try {
+    & $Python -m PyInstaller @pyInstallerArgs
+    if ($LASTEXITCODE -ne 0) { throw "PyInstaller 构建失败（退出码 $LASTEXITCODE）" }
+} finally {
+    if ($null -eq $prevConsole) {
+        Remove-Item Env:CM_CONSOLE -ErrorAction SilentlyContinue
+    } else {
+        $env:CM_CONSOLE = $prevConsole
+    }
+}
 
 $exePath = Join-Path $repoRoot "dist\CampusMotion\CampusMotion.exe"
 if (-not (Test-Path $exePath)) { throw "未找到产物: $exePath" }

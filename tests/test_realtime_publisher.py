@@ -146,6 +146,35 @@ class TestWaitLatestFrame(unittest.TestCase):
         with self.assertRaises(KeyError):
             svc.wait_latest_frame("missing", after_seq=0, timeout_s=0.1)
 
+    def test_include_timeout_distinguishes_active_wait_from_terminal_finish(self):
+        svc, job = self._service_with_job("job-timeout")
+        with job.cond:
+            job.status = "queued"
+        timed_out = svc.wait_latest_frame(
+            "job-timeout", after_seq=0, timeout_s=0.03, include_timeout=True
+        )
+        self.assertIsNotNone(timed_out)
+        self.assertTrue(timed_out["timed_out"])
+        self.assertIsNone(timed_out["jpeg"])
+        self.assertEqual(timed_out["status"], "queued")
+
+        with job.cond:
+            job.status = "running"
+        timed_out_run = svc.wait_latest_frame(
+            "job-timeout", after_seq=0, timeout_s=0.03, include_timeout=True
+        )
+        self.assertIsNotNone(timed_out_run)
+        self.assertTrue(timed_out_run["timed_out"])
+        self.assertEqual(timed_out_run["status"], "running")
+
+        with job.cond:
+            job.status = "completed"
+        self.assertIsNone(
+            svc.wait_latest_frame(
+                "job-timeout", after_seq=0, timeout_s=0.03, include_timeout=True
+            )
+        )
+
     def test_invalid_arguments_rejected(self):
         svc, _ = self._service_with_job("job-3")
         with self.assertRaises(ValueError):
@@ -264,6 +293,7 @@ class TestFramesWebSocketRoute(unittest.TestCase):
 
     def test_handler_streams_latest_frames_as_binary(self):
         try:
+            import fastapi  # noqa: F401
             from analysis.service import create_fastapi_app
         except Exception:  # pragma: no cover
             self.skipTest("fastapi 未安装")
@@ -300,6 +330,99 @@ class TestFramesWebSocketRoute(unittest.TestCase):
         self.assertEqual(stub.sent, [b"JPEG-0", b"JPEG-1"])
         # 客户端主动断开时端点应静默返回（不再补发 close），也不把断开当成异常抛出。
         self.assertIsNone(stub.closed)
+
+    def test_ws_frames_survives_timeout_while_queued_or_running_without_fastapi_pkg(self):
+        import asyncio
+        import sys
+        import types
+        from unittest import mock
+        from analysis.service import create_fastapi_app
+
+        registered = []
+
+        class _FakeFastAPI:
+            def __init__(self, **_kwargs):
+                pass
+
+            def _reg(self, method: str, path: str):
+                def _dec(fn):
+                    registered.append((method, path, fn))
+                    return fn
+                return _dec
+
+            get = lambda self, p: self._reg("GET", p)
+            post = lambda self, p: self._reg("POST", p)
+            delete = lambda self, p: self._reg("DELETE", p)
+            websocket = lambda self, p: self._reg("WS", p)
+
+        class _FakeDisconnect(Exception):
+            pass
+
+        fake_fastapi = types.ModuleType("fastapi")
+        fake_fastapi.FastAPI = _FakeFastAPI
+        fake_fastapi.HTTPException = RuntimeError
+        fake_fastapi.Request = object
+        fake_fastapi.WebSocket = object
+        fake_fastapi.WebSocketDisconnect = _FakeDisconnect
+        fake_responses = types.ModuleType("fastapi.responses")
+        fake_responses.Response = dict
+        fake_responses.StreamingResponse = lambda content, **kw: {"content": content, **kw}
+
+        svc = AnalysisService()
+        job = _ServiceJob(job_id="ws-wait-job", source="0", output_dir="out")
+        with svc._lock:
+            svc._jobs["ws-wait-job"] = job
+
+        with mock.patch.dict(
+            sys.modules,
+            {"fastapi": fake_fastapi, "fastapi.responses": fake_responses},
+        ):
+            create_fastapi_app(svc)
+
+        ws_ep = next(fn for m, p, fn in registered if m == "WS" and p == "/ws/jobs/{job_id}/frames")
+
+        class _StubWS:
+            def __init__(self):
+                self.accepted = False
+                self.sent = []
+                self.closed = False
+
+            async def accept(self):
+                self.accepted = True
+
+            async def close(self, code: int = 1000):
+                self.closed = True
+
+            async def send_bytes(self, payload: bytes):
+                self.sent.append(payload)
+
+        calls = {"n": 0}
+        orig_wait = svc.wait_latest_frame
+
+        def _fast_wait(jid, *, after_seq=0, timeout_s=1.0, include_timeout=False):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                # 模拟 queued/running 期间多次 1s 超时
+                return orig_wait(jid, after_seq=after_seq, timeout_s=0.02, include_timeout=include_timeout)
+            if calls["n"] == 2:
+                with job.cond:
+                    job.status = "running"
+                    job.latest_jpeg = b"FRAME-1"
+                    job.frame_seq = 1
+                    job.frames_processed = 1
+                return orig_wait(jid, after_seq=after_seq, timeout_s=0.05, include_timeout=include_timeout)
+            with job.cond:
+                job.status = "completed"
+            return orig_wait(jid, after_seq=after_seq, timeout_s=0.02, include_timeout=include_timeout)
+
+        stub = _StubWS()
+        with mock.patch.object(svc, "wait_latest_frame", side_effect=_fast_wait):
+            asyncio.run(ws_ep(stub, "ws-wait-job"))
+
+        self.assertTrue(stub.accepted)
+        self.assertEqual(stub.sent, [b"FRAME-1"])
+        self.assertTrue(stub.closed)
+        self.assertGreaterEqual(calls["n"], 3)
 
 
 if __name__ == "__main__":
