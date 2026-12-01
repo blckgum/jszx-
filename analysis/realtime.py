@@ -170,8 +170,8 @@ class FramePublisher:
         while self._slot.pending() and time.monotonic() < deadline:
             if self._stop_requested.is_set() or not self._thread.is_alive():
                 break
-            time.sleep(0.001)
-        time.sleep(0.001)
+            self._stop_event.wait(0.001)
+        self._stop_event.wait(0.001)
         self._stop_event.set()
         self._thread.join(timeout=max(0.0, float(timeout_s)))
         self._slot.close()
