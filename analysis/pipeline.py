@@ -54,6 +54,11 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent
 MAX_LIVE_STALL_TIMEOUT_S = 300.0
 
 
+def _reconnect_sleep(delay_s: float) -> None:
+    """实时流重连退避等待（独立封装，避免测试 mock 污染全局 time.sleep）。"""
+    time.sleep(delay_s)
+
+
 def _clamp_read_timeout_ms(timeout_s: float) -> int:
     """将秒级读帧超时安全换算为 [1000, 300000] 毫秒整数，避免极端浮点触发 OverflowError。"""
     bounded_s = min(float(timeout_s), MAX_LIVE_STALL_TIMEOUT_S)
@@ -1135,7 +1140,7 @@ class ConflictPerceptionPipeline:
                     if stop_event.wait(self.live_reconnect_delay_s):
                         return False, None
                 else:
-                    time.sleep(self.live_reconnect_delay_s)
+                    _reconnect_sleep(self.live_reconnect_delay_s)
 
             if stop_event is not None and stop_event.is_set():
                 return False, None

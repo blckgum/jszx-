@@ -464,7 +464,7 @@ class TestPipelineObbAndRtspReconnect(unittest.TestCase):
                 "analysis.pipeline.cv2.VideoCapture",
                 side_effect=[cap1, cap2_unopened, cap3_reconnected, cap4_reconnected, cap5_fail, cap6_fail],
             ), mock.patch("analysis.pipeline.TrackingSession", return_value=fake_session), \
-                    mock.patch("analysis.pipeline.time.sleep") as m_sleep:
+                    mock.patch("analysis.pipeline._reconnect_sleep") as m_sleep:
                 summary = pipe.process_video(raw_rtsp, out1)
 
             self.assertEqual(summary["status"], "ok")
@@ -489,7 +489,7 @@ class TestPipelineObbAndRtspReconnect(unittest.TestCase):
                 "analysis.pipeline.cv2.VideoCapture",
                 side_effect=[cap_init, cap_mismatch, cap_empty],
             ), mock.patch("analysis.pipeline.TrackingSession", return_value=fake_session), \
-                    mock.patch("analysis.pipeline.time.sleep") as m_sleep2:
+                    mock.patch("analysis.pipeline._reconnect_sleep") as m_sleep2:
                 summary2 = pipe.process_video(raw_rtsp, out2)
 
             self.assertEqual(summary2["status"], "ok")
@@ -512,7 +512,7 @@ class TestPipelineObbAndRtspReconnect(unittest.TestCase):
             )
             out_dir = root / "local_out"
             with mock.patch("analysis.pipeline.TrackingSession", return_value=fake_session), \
-                    mock.patch("analysis.pipeline.time.sleep") as m_sleep:
+                    mock.patch("analysis.pipeline._reconnect_sleep") as m_sleep:
                 summary = pipe.process_video(vpath, out_dir)
 
             self.assertEqual(summary["status"], "ok")

@@ -1460,6 +1460,8 @@ class TestStandaloneDesktopHost(unittest.TestCase):
             fake_edge = root / "msedge.exe"
             fake_edge.write_bytes(b"edge")
             proc_started = threading.Event()
+            handoff_activated = threading.Event()
+            allow_exit = threading.Event()
             lock_state = {"calls": 0}
 
             class _DelayedHandoffProc:
@@ -1478,22 +1480,18 @@ class TestStandaloneDesktopHost(unittest.TestCase):
 
             def _delayed_profile(_p):
                 lock_state["calls"] += 1
-                # 第 1 次启动器刚退出时尚未加锁，第 2 次宽限轮询才激活，随后第 4 次退出。
-                return lock_state["calls"] in (2, 3)
+                if lock_state["calls"] == 1:
+                    return False
+                if lock_state["calls"] == 2:
+                    handoff_activated.set()
+                return not allow_exit.is_set()
 
             host_result = {}
             with mock.patch("analysis.desktop.find_chromium_app_binary", return_value=fake_edge), \
                     mock.patch("analysis.desktop.subprocess.Popen", return_value=_DelayedHandoffProc()), \
                     mock.patch("analysis.desktop._is_chromium_profile_active", side_effect=_delayed_profile):
                 def _run_host():
-                    host_result["rc"] = desktop_mod.main([
-                        "--host", "127.0.0.1",
-                        "--port", "0",
-                        "--runs-root", str(runs_dir),
-                        "--default-calib", str(calib_file),
-                        "--web-root", str(custom_web),
-                        "--window", "browser",
-                    ]) if False else desktop_mod.run_desktop(
+                    host_result["rc"] = desktop_mod.run_desktop(
                         host="127.0.0.1",
                         port=0,
                         runs_root=runs_dir,
@@ -1506,14 +1504,13 @@ class TestStandaloneDesktopHost(unittest.TestCase):
                 th = threading.Thread(target=_run_host, daemon=True)
                 th.start()
                 self.assertTrue(proc_started.wait(timeout=5.0))
-                deadline = time.monotonic() + 3.0
-                while lock_state["calls"] < 2 and time.monotonic() < deadline:
-                    time.sleep(0.02)
+                self.assertTrue(handoff_activated.wait(timeout=5.0))
                 self.assertTrue(th.is_alive())
                 inst_data = json.loads((app_dir / "instance.json").read_text(encoding="utf-8"))
                 with urlopen(inst_data["url"], timeout=5.0) as resp:
                     self.assertEqual(resp.status, 200)
                     self.assertIn(b"custom-desktop-web", resp.read())
+                allow_exit.set()
                 th.join(timeout=5.0)
                 self.assertFalse(th.is_alive())
                 self.assertEqual(host_result.get("rc"), 0)
