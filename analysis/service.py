@@ -2288,7 +2288,13 @@ class AnalysisService:
         if type(frame_index) is not int or frame_index < 0:
             raise ValueError("frame_index 必须是非负整数")
 
-        src_path = Path(source).expanduser().resolve()
+        raw_src = Path(source).expanduser()
+        if not raw_src.is_absolute():
+            cwd_cand = raw_src.resolve()
+            repo_cand = (REPO_ROOT / raw_src).resolve()
+            src_path = cwd_cand if cwd_cand.is_file() or not repo_cand.is_file() else repo_cand
+        else:
+            src_path = raw_src.resolve()
         if not src_path.is_file():
             raise FileNotFoundError(f"未找到视频文件: {src_path}")
 
@@ -2788,9 +2794,6 @@ def create_http_server(
                             HTTPStatus.OK,
                             service.get_run_timeline(run_id, max_points=max_points),
                         )
-                        return
-                    if sub == "charts":
-                        self._send_json(HTTPStatus.OK, service.list_run_charts(run_id))
                         return
                     if sub == "frame":
                         frame_index = self._parse_int_query(query, "index", 0)

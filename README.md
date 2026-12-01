@@ -60,7 +60,7 @@ python -m analysis --tracks runs/yolo/track/run-*/tracks.jsonl --calib configs/c
 # 启用 2D CA Kalman 测速、OBB+SSM 冲突研判与短时遮挡断轨缝合
 python -m analysis --tracks runs/yolo/track/run-*/tracks.jsonl --calib configs/calibration.yaml --speed-model kalman --conflict-model obb_ssm --enable-stitching
 
-# 使用本地已标定路侧示范预设（首次拉取请先运行 python scripts/fetch_demo_videos.py 获取 data/demo_videos/ 下的示例视频与配套 calib_*.yaml）
+# 使用本地已标定路侧示范预设（需自行准备 data/demo_videos/ 下的 sherbrooke_intersection / rouen_crosswalk / stmarc_mixed_vru 与对应 calib_*.yaml；若仅跑通流程，可运行 python scripts/fetch_demo_videos.py 下载公开样本并配合 --demo）
 python -m analysis --source data/demo_videos/sherbrooke_intersection.mp4 --calib data/demo_videos/calib_sherbrooke_intersection.yaml --device 0 --speed-model ctrv --conflict-model obb_ssm --enable-stitching --include-cyclist-vru --compensate-anchor-bias
 
 # 无实测标定时的流程演示（内存合成标定，物理量不可信）

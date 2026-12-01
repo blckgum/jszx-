@@ -203,7 +203,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         print(f"\n[fail] 全部 {failed} 个演示视频下载失败，请检查网络或 --proxy 设置。")
         return 1
 
-    print(f"\n完成（成功 {succeeded}，失败 {failed}）。示例命令: python -m analysis --source \"{dest_dir / VIDEOS[keys[0]].filename}\"")
+    print(f"\n完成（成功 {succeeded}，失败 {failed}）。示例命令: python -m analysis --source \"{dest_dir / VIDEOS[keys[0]].filename}\" --demo")
     return 0
 
 

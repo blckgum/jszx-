@@ -2275,7 +2275,7 @@ class TestSettingsStoreAndWeightResolution(unittest.TestCase):
             (fake_repo / "data").mkdir(parents=True)
             outside_cwd.mkdir(parents=True)
             rel_vid = fake_repo / "data" / "clip.mp4"
-            rel_vid.write_bytes(b"video-bytes")
+            _write_dummy_video(rel_vid, n_frames=1, fps=10.0, size=(64, 64))
 
             with mock.patch("analysis.pipeline._REPO_ROOT", fake_repo), \
                     mock.patch("pathlib.Path.cwd", return_value=outside_cwd):
@@ -2289,6 +2289,13 @@ class TestSettingsStoreAndWeightResolution(unittest.TestCase):
             cal.to_yaml(cal_path)
             runs_root = root / "runs"
             svc = AnalysisService(runs_root=runs_root, default_calib=cal_path)
+
+            with mock.patch("analysis.service.REPO_ROOT", fake_repo), \
+                    mock.patch("pathlib.Path.cwd", return_value=outside_cwd):
+                frame_res = svc.extract_calibration_frame("data/clip.mp4", frame_index=0)
+            self.assertEqual(frame_res["width"], 64)
+            self.assertEqual(frame_res["height"], 64)
+            self.assertTrue(frame_res["image_data_url"].startswith("data:image/jpeg;base64,"))
 
             with self.assertRaises(FileNotFoundError):
                 svc.start_job(str(root / "missing.mp4"), demo=True)
