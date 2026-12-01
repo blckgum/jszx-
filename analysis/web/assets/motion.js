@@ -3691,11 +3691,6 @@
         }
 
         var self = this;
-        this._motionTracker = createReducedMotionTracker(function () {
-            if (!self._destroyed) {
-                self._render();
-            }
-        });
         this._unobserveTheme = observeThemeChanges(function () {
             self.refreshTheme();
         });
@@ -4477,11 +4472,20 @@
 
     CalibrationCanvas.prototype.setTool = function (tool) {
         if (this._destroyed) return;
-        this._tool = tool === "parking" ? "parking" : "points";
+        var nextTool = tool === "parking" ? "parking" : "points";
+        var clearedDraft = false;
+        if (nextTool !== "parking" && this._currentParkingDraft.length > 0) {
+            this._currentParkingDraft = [];
+            clearedDraft = true;
+        }
+        this._tool = nextTool;
         this._dragState = null;
         this._hoverVertexIdx = -1;
         this._updateCursor();
         this._render();
+        if (clearedDraft) {
+            this._emitChange(true);
+        }
     };
 
     CalibrationCanvas.prototype.undo = function () {
@@ -4590,7 +4594,6 @@
         this._canvas.removeEventListener("pointerleave", this._onPointerLeave);
         detachResizeObserver(this);
         this._unobserveTheme();
-        this._motionTracker.destroy();
         if (this._probe && this._probe.parentNode) {
             this._probe.parentNode.removeChild(this._probe);
         }

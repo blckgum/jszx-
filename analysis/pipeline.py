@@ -50,6 +50,7 @@ from .stitching import TrackletStitcher
 from .visualization import EnhancedConflictVisualizer, trajectory_color
 
 
+_REPO_ROOT = Path(__file__).resolve().parent.parent
 MAX_LIVE_STALL_TIMEOUT_S = 300.0
 
 
@@ -137,7 +138,16 @@ def parse_video_source(video_path: str | int | Path) -> tuple[int | str, str, bo
     fspath = os.fspath(video_path)
     if not isinstance(fspath, str) or is_blank_path(video_path):
         raise ValueError("视频输入源不能为空")
-    resolved = Path(video_path).expanduser().resolve()
+    raw = Path(fspath).expanduser()
+    if not raw.is_absolute():
+        cwd_candidate = raw.resolve()
+        if cwd_candidate.exists():
+            return str(cwd_candidate), str(cwd_candidate), False
+        repo_candidate = (_REPO_ROOT / raw).resolve()
+        if repo_candidate.exists():
+            return str(repo_candidate), str(repo_candidate), False
+        return str(cwd_candidate), str(cwd_candidate), False
+    resolved = raw.resolve()
     return str(resolved), str(resolved), False
 
 

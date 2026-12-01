@@ -55,31 +55,55 @@ def _extract_flags(args_list: List[str]) -> tuple[bool, bool, List[str]]:
     """提取顶层 --desktop 与通用帮助标志，跳过带值参数与 '--' 后的参数。"""
     desktop_mode = False
     help_requested = False
-    forwarded: List[str] = []
+    raw_forwarded: List[str] = []
+    after_dash_start: Optional[int] = None
 
     skip_next = False
     after_double_dash = False
     for token in args_list:
         if after_double_dash:
-            forwarded.append(token)
+            raw_forwarded.append(token)
             continue
         if skip_next:
             skip_next = False
-            forwarded.append(token)
+            raw_forwarded.append(token)
             continue
         if token == "--":
             after_double_dash = True
-            forwarded.append(token)
+            after_dash_start = len(raw_forwarded)
+            raw_forwarded.append(token)
             continue
         if token in _VALUE_FLAGS:
             skip_next = True
-            forwarded.append(token)
+            raw_forwarded.append(token)
             continue
         if token == "--desktop":
             desktop_mode = True
             continue
         if token in ("-h", "--help"):
             help_requested = True
+        raw_forwarded.append(token)
+
+    if desktop_mode:
+        return desktop_mode, help_requested, raw_forwarded
+
+    # 无头 Web 服务模式本来就不自动弹窗，透传前忽略裸 --no-open 以兼容常见启动习惯。
+    forwarded: List[str] = []
+    skip_val = False
+    for idx, token in enumerate(raw_forwarded):
+        if after_dash_start is not None and idx >= after_dash_start:
+            forwarded.append(token)
+            continue
+        if skip_val:
+            skip_val = False
+            forwarded.append(token)
+            continue
+        if token in _VALUE_FLAGS:
+            skip_val = True
+            forwarded.append(token)
+            continue
+        if token == "--no-open":
+            continue
         forwarded.append(token)
 
     return desktop_mode, help_requested, forwarded
@@ -105,13 +129,14 @@ def _print_help() -> None:
   --port PORT              监听端口，默认 8000（--desktop 下默认自动扫描 8000..8020）
   --runs-root DIR          历史运行记录根目录，默认 <repo>/runs/analysis
   --default-calib FILE     默认道路标定 YAML，默认 <repo>/configs/calibration.yaml
+  --web-root DIR           前端静态资源根目录，默认 analysis/web
   --backend {stdlib,fastapi}  Web 服务后端实现，默认 stdlib
 
 --desktop 专属参数（透传至 analysis.desktop）:
   --window {auto,webview,browser}  窗口实现，默认 auto（装有 pywebview 用 WebView2，否则回退浏览器 App 模式）
   --window-size WxH        内嵌窗口尺寸，默认 1440x920
   --browser-only           强制使用默认浏览器标签页打开而非独立 App 窗口
-  --no-open                仅启动桌面模式后端，不自动打开浏览器窗口
+  --no-open                仅启动桌面模式后端，不自动打开浏览器窗口（Web 模式下自动忽略）
 """
     print(help_text, end="")
 

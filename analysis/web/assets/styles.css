@@ -887,6 +887,8 @@ p {
   justify-content: space-between;
   gap: var(--space-3);
   flex-wrap: wrap;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .scrubber-wrap {
@@ -910,6 +912,11 @@ p {
 .control-readout {
   font-size: 0.75rem;
   color: var(--text-secondary);
+  min-width: 0;
+  max-width: 100%;
+  flex: 1 1 200px;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .control-actions {
@@ -1730,6 +1737,12 @@ dialog.drawer-dialog[open] {
   color: var(--text-primary);
 }
 
+.preset-empty-hint {
+  font-size: 0.75rem;
+  line-height: 1.5;
+  color: var(--text-muted);
+}
+
 .form-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1809,6 +1822,8 @@ input.form-control:not([type="range"]):user-invalid {
   background-color: var(--critical-soft);
   color: var(--critical-text);
   font-size: 0.8125rem;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 
 .dialog-footer {
@@ -1864,12 +1879,22 @@ input.form-control:not([type="range"]):user-invalid {
   align-items: center;
   gap: var(--space-2);
   min-width: 0;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
 }
 
 .input-browse-row .form-control {
-  flex: 1 1 160px;
+  flex: 1 1 0;
+  width: 0;
   min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.input-browse-row > .btn {
+  flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .alerts-toolbar {
@@ -2315,6 +2340,9 @@ input.form-control:not([type="range"]):user-invalid {
     justify-content: space-between;
     gap: var(--space-2);
     color-scheme: inherit;
+    min-inline-size: 0;
+    max-inline-size: 100%;
+    overflow: hidden;
   }
 
   .select-compact::picker-icon,
@@ -2468,9 +2496,11 @@ input.form-control:not([type="range"]):user-invalid {
 
   .monitor-card {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     grid-row: span 3;
     grid-template-rows: subgrid;
     row-gap: 0;
+    overflow: hidden;
   }
 
   .monitor-card > .card-header {
@@ -2607,6 +2637,10 @@ input.form-control:not([type="range"]):user-invalid {
   .summary-pill {
     padding: var(--space-3) var(--space-4);
   }
+
+  .input-browse-row {
+    flex-wrap: wrap;
+  }
 }
 
 @media (max-width: 359px) {
@@ -2625,6 +2659,8 @@ input.form-control:not([type="range"]):user-invalid {
 #viewport-live-panel {
   height: auto;
   min-height: 420px;
+  min-width: 0;
+  max-width: 100%;
   align-items: stretch;
   justify-content: flex-start;
   padding: 0;
@@ -2632,10 +2668,19 @@ input.form-control:not([type="range"]):user-invalid {
 
 #monitor-react-root {
   width: 100%;
+  flex: 1 1 100%;
+  min-width: 0;
+  max-width: 100%;
   min-height: 420px;
   border-radius: var(--radius-inner);
   overflow: hidden;
   background: var(--bg-stage);
+  container-type: inline-size;
+}
+
+#monitor-react-root [aria-label="任务状态"] {
+  pointer-events: none;
+  cursor: default;
 }
 
 html[data-theme="light"] #monitor-react-root {
@@ -2683,6 +2728,51 @@ html[data-theme="light"] #monitor-react-root tr:hover {
 
 #monitor-react-root table th {
   width: auto;
+}
+
+@container (max-width: 720px) {
+  #monitor-react-root > section {
+    height: auto !important;
+    min-height: 0 !important;
+    padding: 10px 12px !important;
+  }
+
+  #monitor-react-root .mt-3 {
+    margin-top: 6px !important;
+  }
+
+  #monitor-react-root .mt-2\.5 {
+    margin-top: 6px !important;
+  }
+
+  #monitor-react-root .py-2\.5 {
+    padding-top: 6px !important;
+    padding-bottom: 6px !important;
+  }
+
+  #monitor-react-root .grid-cols-\[62fr_38fr\] {
+    grid-template-columns: minmax(0, 1fr) !important;
+    gap: 6px !important;
+  }
+
+  #monitor-react-root .grid-cols-\[62fr_38fr\] > :first-child {
+    max-height: 152px;
+  }
+
+  #monitor-react-root .grid-cols-\[62fr_38fr\] > :last-child {
+    max-height: 96px;
+  }
+
+  #monitor-react-root .h-\[158px\] {
+    height: auto !important;
+    max-height: 68px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #monitor-react-root .animate-pulse {
+    animation: none !important;
+  }
 }
 
 @media (max-width: 640px) {

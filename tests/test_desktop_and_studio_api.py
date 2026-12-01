@@ -497,6 +497,11 @@ class TestDesktopSystemDialogExportChartsAndStudioApis(unittest.TestCase):
                 st_missing_exp, _ = _http_json(f"{base}/api/runs/run-bare-02/export/events.jsonl")
                 self.assertEqual(st_missing_exp, 404)
 
+                # 尚未生成前 GET /charts 返回空列表，生成后再查询可完整列出图表。
+                st_ch_empty, ch_empty = _http_json(f"{base}/api/runs/run-manage-01/charts")
+                self.assertEqual(st_ch_empty, 200)
+                self.assertEqual(ch_empty["charts"], [])
+
                 # 生成并读取 run charts PNG。
                 st_ch, ch_body = _http_json(f"{base}/api/runs/run-manage-01/charts", method="POST", payload={})
                 self.assertEqual(st_ch, 200)
@@ -505,6 +510,10 @@ class TestDesktopSystemDialogExportChartsAndStudioApis(unittest.TestCase):
                 first_chart = ch_body["charts"][0]
                 self.assertTrue(first_chart["name"].endswith(".png"))
                 self.assertEqual(first_chart["url"], f"/api/runs/run-manage-01/charts/{first_chart['name']}")
+
+                st_ch_list, ch_list = _http_json(f"{base}/api/runs/run-manage-01/charts")
+                self.assertEqual(st_ch_list, 200)
+                self.assertEqual(ch_list["charts"], ch_body["charts"])
 
                 with urlopen(f"{base}{first_chart['url']}", timeout=5.0) as cresp:
                     self.assertEqual(cresp.status, 200)
@@ -958,6 +967,7 @@ class TestDesktopSystemDialogExportChartsAndStudioApis(unittest.TestCase):
                 ("GET", "/api/runs/{run_id}/export/{filename:path}"),
                 ("DELETE", "/api/runs/{run_id}"),
                 ("POST", "/api/runs/{run_id}/charts"),
+                ("GET", "/api/runs/{run_id}/charts"),
                 ("GET", "/api/runs/{run_id}/charts/{filename:path}"),
                 ("POST", "/api/runs/{run_id}/open-folder"),
                 ("POST", "/api/calibration/frame"),
@@ -984,6 +994,9 @@ class TestDesktopSystemDialogExportChartsAndStudioApis(unittest.TestCase):
 
             ch_gen = json.loads(route_map[("POST", "/api/runs/{run_id}/charts")]("run-fa-01")["content"])
             self.assertGreaterEqual(len(ch_gen["charts"]), 1)
+            ch_listed_resp = route_map[("GET", "/api/runs/{run_id}/charts")]("run-fa-01")
+            self.assertEqual(ch_listed_resp["headers"].get("Cache-Control"), "no-store")
+            self.assertEqual(json.loads(ch_listed_resp["content"])["charts"], ch_gen["charts"])
             ch_name = ch_gen["charts"][0]["name"]
             ch_png = route_map[("GET", "/api/runs/{run_id}/charts/{filename:path}")]("run-fa-01", ch_name)
             self.assertEqual(ch_png["media_type"], "image/png")
@@ -1425,6 +1438,91 @@ class TestStandaloneDesktopHost(unittest.TestCase):
                         backend="fastapi",
                     )
 
+    def test_desktop_web_root_handoff_grace_and_negative_cache(self):
+        with mock.patch.dict(sys.modules, {"fastapi": None, "uvicorn": mock.MagicMock()}):
+            self.assertFalse(desktop_mod._is_fastapi_backend_available())
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            app_dir = root / "appdata"
+            runs_dir = root / "runs"
+            runs_dir.mkdir()
+            custom_web = root / "custom_web"
+            custom_web.mkdir()
+            (custom_web / "index.html").write_text("<html>custom-desktop-web</html>", encoding="utf-8")
+            calib_file = root / "calib.yaml"
+            RoadCalibrator(
+                [(200.0, 120.0), (600.0, 120.0), (760.0, 520.0), (40.0, 520.0)],
+                8.0,
+                24.0,
+            ).to_yaml(calib_file)
+
+            fake_edge = root / "msedge.exe"
+            fake_edge.write_bytes(b"edge")
+            proc_started = threading.Event()
+            lock_state = {"calls": 0}
+
+            class _DelayedHandoffProc:
+                def __init__(self):
+                    self.returncode = 0
+                    proc_started.set()
+
+                def poll(self):
+                    return 0
+
+                def terminate(self):
+                    return None
+
+                def wait(self, timeout=None):
+                    return 0
+
+            def _delayed_profile(_p):
+                lock_state["calls"] += 1
+                # 第 1 次启动器刚退出时尚未加锁，第 2 次宽限轮询才激活，随后第 4 次退出。
+                return lock_state["calls"] in (2, 3)
+
+            host_result = {}
+            with mock.patch("analysis.desktop.find_chromium_app_binary", return_value=fake_edge), \
+                    mock.patch("analysis.desktop.subprocess.Popen", return_value=_DelayedHandoffProc()), \
+                    mock.patch("analysis.desktop._is_chromium_profile_active", side_effect=_delayed_profile):
+                def _run_host():
+                    host_result["rc"] = desktop_mod.main([
+                        "--host", "127.0.0.1",
+                        "--port", "0",
+                        "--runs-root", str(runs_dir),
+                        "--default-calib", str(calib_file),
+                        "--web-root", str(custom_web),
+                        "--window", "browser",
+                    ]) if False else desktop_mod.run_desktop(
+                        host="127.0.0.1",
+                        port=0,
+                        runs_root=runs_dir,
+                        default_calib=calib_file,
+                        web_root=custom_web,
+                        app_data_dir=app_dir,
+                        window_mode="browser",
+                    )
+
+                th = threading.Thread(target=_run_host, daemon=True)
+                th.start()
+                self.assertTrue(proc_started.wait(timeout=5.0))
+                deadline = time.monotonic() + 3.0
+                while lock_state["calls"] < 2 and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                self.assertTrue(th.is_alive())
+                inst_data = json.loads((app_dir / "instance.json").read_text(encoding="utf-8"))
+                with urlopen(inst_data["url"], timeout=5.0) as resp:
+                    self.assertEqual(resp.status, 200)
+                    self.assertIn(b"custom-desktop-web", resp.read())
+                th.join(timeout=5.0)
+                self.assertFalse(th.is_alive())
+                self.assertEqual(host_result.get("rc"), 0)
+
+            with mock.patch("analysis.desktop.run_desktop", return_value=0) as m_run:
+                rc = desktop_mod.main(["--no-open", "--web-root", str(custom_web), "--port", "0"])
+            self.assertEqual(rc, 0)
+            self.assertEqual(m_run.call_args.kwargs["web_root"], str(custom_web))
+
     def test_frontend_web_contract_and_zero_emoji(self):
         web_dir = REPO_ROOT / "analysis" / "web"
         html = (web_dir / "index.html").read_text(encoding="utf-8")
@@ -1467,6 +1565,9 @@ class TestStandaloneDesktopHost(unittest.TestCase):
         self.assertIn("--cm-ink:", styles)
         self.assertIn("overflow-wrap: anywhere;", styles)
         self.assertIn("#history-source-label:empty", styles)
+        self.assertIn("grid-template-columns: minmax(0, 1fr);", styles)
+        self.assertIn("@container (max-width: 720px)", styles)
+        self.assertIn("#monitor-react-root .animate-pulse", styles)
 
         self.assertNotIn("liveMediaCaption", app_js)
         self.assertIn("widgets.roadTwin.setConfig", app_js)
@@ -1799,6 +1900,16 @@ if (
   throw new Error(`Expected distinct ctrv/kalman/ema behavior: ${JSON.stringify(modelProfiles)}`);
 }
 
+// 切换标定工具回到 points 时应清除未闭合的禁停区草稿
+const draftCvs = new CM.CalibrationCanvas(mkEl(), {});
+draftCvs._tool = "parking";
+draftCvs._currentParkingDraft = [[12, 18], [48, 22]];
+draftCvs.setTool("points");
+if (draftCvs.getState().currentParkingDraft.length !== 0) {
+  throw new Error("Expected setTool('points') to clear unfinished parking draft");
+}
+draftCvs.destroy();
+
 console.log(JSON.stringify({ scenarioSummary, replayCriticalRisk, replaySafeRisk, modelProfiles }));
 """
         env = os.environ.copy()
@@ -1955,6 +2066,7 @@ const sandbox = {
   clearTimeout: () => {},
   setInterval: () => 1,
   clearInterval: () => {},
+  Event: function (type, opts) { return Object.assign({ type }, opts || {}); },
   fetch: (url, opts) => {
     fetchCalls.push(url);
     const handler = fetchRoutes[url];
@@ -2737,6 +2849,84 @@ async function runChecks() {
   if (dom.toastRegion.parentNode !== bodyNode) {
     throw new Error("Expected dialog close listener via syncToastRegionHost() to restore toastRegion to body");
   }
+
+  // 21) 空预设提示、视频预设自动联动标定、历史图表持久化、以及 0 帧失败解绑孤岛
+  fetchRoutes["/api/presets"] = () => Promise.resolve({
+    ok: true, status: 200,
+    text: () => Promise.resolve(JSON.stringify({
+      videos: [],
+      calibs: [{ label: "configs/calibration.yaml", path: "/repo/configs/calibration.yaml" }],
+      default_calib: "/repo/configs/calibration.yaml"
+    }))
+  });
+  await hook.loadPresets();
+  if (!dom.presetVideosList.children.length || dom.presetVideosList.children[0].className !== "preset-empty-hint") {
+    throw new Error("Expected .preset-empty-hint when presets.videos is empty");
+  }
+
+  fetchRoutes["/api/presets"] = () => Promise.resolve({
+    ok: true, status: 200,
+    text: () => Promise.resolve(JSON.stringify({
+      videos: [{ label: "demo.mp4", path: "/repo/data/demo_videos/demo.mp4", calib_path: "/repo/data/demo_videos/calib_demo.yaml" }],
+      calibs: [
+        { label: "configs/calibration.yaml", path: "/repo/configs/calibration.yaml" },
+        { label: "calib_demo.yaml", path: "/repo/data/demo_videos/calib_demo.yaml" }
+      ],
+      default_calib: "/repo/configs/calibration.yaml"
+    }))
+  });
+  dom.jobSource.value = "";
+  dom.jobCalib.value = "";
+  await hook.loadPresets();
+  dom.presetVideosList.children[0].dispatchEvent({ type: "click" });
+  if (dom.jobCalib.value !== "/repo/data/demo_videos/calib_demo.yaml") {
+    throw new Error("Expected clicking preset video chip to auto-select matching calib, got: " + dom.jobCalib.value);
+  }
+
+  hook.state.chartsByRun = {};
+  fetchRoutes["/api/runs/run-chart-persist/summary"] = () => Promise.resolve({
+    ok: true, status: 200, text: () => Promise.resolve(JSON.stringify({ frames_processed: 5, has_video: false }))
+  });
+  fetchRoutes["/api/runs/run-chart-persist/events"] = () => Promise.resolve({
+    ok: true, status: 200, text: () => Promise.resolve(JSON.stringify({ events: [] }))
+  });
+  fetchRoutes["/api/runs/run-chart-persist/conflicts?limit=5000"] = () => Promise.resolve({
+    ok: true, status: 200, text: () => Promise.resolve(JSON.stringify({ conflicts: [] }))
+  });
+  fetchRoutes["/api/runs/run-chart-persist/speeds?limit=5000"] = () => Promise.resolve({
+    ok: true, status: 200, text: () => Promise.resolve(JSON.stringify({ rows: [] }))
+  });
+  fetchRoutes["/api/runs/run-chart-persist/timeline?max_points=2000"] = () => Promise.resolve({
+    ok: true, status: 200, text: () => Promise.resolve(JSON.stringify({ points: [] }))
+  });
+  fetchRoutes["/api/runs/run-chart-persist/charts"] = () => Promise.resolve({
+    ok: true, status: 200,
+    text: () => Promise.resolve(JSON.stringify({
+      run_id: "run-chart-persist",
+      charts: [{ name: "fig01.png", url: "/api/runs/run-chart-persist/charts/fig01.png" }]
+    }))
+  });
+  await hook.loadHistoryRunDetail("run-chart-persist");
+  if (!hook.state.chartsByRun["run-chart-persist"] || hook.state.chartsByRun["run-chart-persist"].length !== 1 || dom.historyChartsCard.hidden) {
+    throw new Error("Expected loadHistoryRunDetail to hydrate charts gallery from GET /charts");
+  }
+
+  let unbindFailCalls = 0;
+  sandbox.window.CampusMotionMonitorIsland = { bind: () => {}, unbind: () => { unbindFailCalls += 1; } };
+  hook.enterLiveJobMode({ job_id: "job-fail-0", status: "running" }, {});
+  const beforeFailUnbind = unbindFailCalls;
+  fetchRoutes["/api/jobs/job-fail-0"] = () => Promise.resolve({
+    ok: true, status: 200,
+    text: () => Promise.resolve(JSON.stringify({ job_id: "job-fail-0", status: "failed", frames_processed: 0, has_latest_frame: false, error: "missing file" }))
+  });
+  fetchRoutes["/api/jobs/job-fail-0/alerts?since=0&limit=100"] = () => Promise.resolve({
+    ok: true, status: 200, text: () => Promise.resolve(JSON.stringify({ alerts: [] }))
+  });
+  await hook.pollLiveJobState();
+  if (unbindFailCalls !== beforeFailUnbind + 1) {
+    throw new Error("Expected failed 0-frame job without frame to unbind monitorIsland");
+  }
+
   console.log("APP_JS_CONTRACTS_OK");
 }
 
@@ -2775,9 +2965,14 @@ runChecks().catch((err) => {
         m_svc.assert_called_once_with(["--host", "127.0.0.1", "--port", "8088"])
 
         with mock.patch("analysis.desktop.main", return_value=0) as m_desk:
-            rc_desk = web_app.main(["--desktop", "--no-open", "--port", "8010"])
+            rc_desk = web_app.main(["--desktop", "--no-open", "--web-root", "custom/web", "--port", "8010"])
         self.assertEqual(rc_desk, 0)
-        m_desk.assert_called_once_with(["--no-open", "--port", "8010"])
+        m_desk.assert_called_once_with(["--no-open", "--web-root", "custom/web", "--port", "8010"])
+
+        with mock.patch("analysis.service.main", return_value=0) as m_svc_noopen:
+            rc_svc_noopen = web_app.main(["--no-open", "--host", "127.0.0.1", "--port", "8089"])
+        self.assertEqual(rc_svc_noopen, 0)
+        m_svc_noopen.assert_called_once_with(["--host", "127.0.0.1", "--port", "8089"])
 
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
@@ -2786,6 +2981,7 @@ runChecks().catch((err) => {
         help_out = buf.getvalue()
         self.assertIn("analysis/web/index.html", help_out)
         self.assertIn("--desktop", help_out)
+        self.assertIn("--web-root", help_out)
         self.assertIn("http://127.0.0.1:8000/", help_out)
 
 

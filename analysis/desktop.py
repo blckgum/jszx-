@@ -44,6 +44,8 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_PORT_START = 8000
 DEFAULT_PORT_END = 8020
 _DESKTOP_READY_TIMEOUT_S = 3.0
+_BROWSER_HANDOFF_GRACE_S = 0.6
+_BROWSER_HANDOFF_POLL_S = 0.05
 
 
 def get_app_data_dir() -> Path:
@@ -210,6 +212,8 @@ def _is_fastapi_backend_available() -> bool:
     """检测 fastapi 与 uvicorn 可选后端依赖是否已安装（或已在 sys.modules 中提供）。"""
     for mod_name in ("fastapi", "uvicorn"):
         if mod_name in sys.modules:
+            if sys.modules[mod_name] is None:
+                return False
             continue
         try:
             if importlib.util.find_spec(mod_name) is None:
@@ -555,6 +559,7 @@ def run_desktop(
     port: Optional[int] = None,
     runs_root: str | Path = REPO_ROOT / "runs" / "analysis",
     default_calib: str | Path = REPO_ROOT / "configs" / "calibration.yaml",
+    web_root: Optional[str | Path] = None,
     browser_only: bool = False,
     no_open: bool = False,
     app_data_dir: Optional[str | Path] = None,
@@ -572,6 +577,8 @@ def run_desktop(
         raise ValueError("runs_root 不能为空")
     if is_blank_path(default_calib) or type(default_calib) is bool:
         raise ValueError("default_calib 不能为空")
+    if web_root is not None and (is_blank_path(web_root) or type(web_root) is bool):
+        raise ValueError("web_root 不能为空")
     if type(window_size) is not tuple or len(window_size) != 2 or not all(
         type(v) is int and 640 <= v <= 8192 for v in window_size
     ):
@@ -628,6 +635,7 @@ def run_desktop(
                 service = AnalysisService(
                     runs_root=runs_root,
                     default_calib=default_calib,
+                    web_root=web_root,
                     desktop_mode=True,
                     allow_shutdown=True,
                     shutdown_callback=shutdown_event.set,
@@ -690,6 +698,7 @@ def run_desktop(
                 instance_written = True
                 logger.info("CampusMotion desktop server listening at %s", url)
 
+            browser_launch_ts: Optional[float] = None
             if not no_open:
                 if effective_window_mode == "webview":
                     # WebView2 的 GUI 循环必须占用主线程，窗口关闭即视为退出信号
@@ -708,6 +717,7 @@ def run_desktop(
                         browser_only=browser_only,
                         logger=logger,
                     )
+                    browser_launch_ts = time.monotonic()
 
             profile_dir = data_dir / "browser_profile"
             detached_browser_active = False
@@ -722,7 +732,24 @@ def run_desktop(
                                 browser_exit_code & 0xFFFFFFFF,
                             )
                             break
-                        if _is_chromium_profile_active(profile_dir):
+                        profile_active = _is_chromium_profile_active(profile_dir)
+                        if (
+                            not profile_active
+                            and browser_launch_ts is not None
+                            and (time.monotonic() - browser_launch_ts) < 5.0
+                            and _BROWSER_HANDOFF_GRACE_S > 0
+                        ):
+                            # Edge/Chrome 启动器可能先返回 0，独立子进程稍后才创建并锁住 profile lockfile。
+                            handoff_deadline = time.monotonic() + _BROWSER_HANDOFF_GRACE_S
+                            while not shutdown_event.is_set():
+                                remaining = handoff_deadline - time.monotonic()
+                                if remaining <= 0:
+                                    break
+                                shutdown_event.wait(timeout=min(_BROWSER_HANDOFF_POLL_S, remaining))
+                                profile_active = _is_chromium_profile_active(profile_dir)
+                                if profile_active:
+                                    break
+                        if profile_active:
                             # Windows 下 Edge/Chrome 在交接给独立浏览器进程或既有 profile 实例后，
                             # 初始 Popen 句柄会立即返回 0；只要 profile 锁仍活跃就保持后端服务存活。
                             logger.info(
@@ -818,6 +845,12 @@ def main(argv: Optional[List[str]] = None) -> int:
         help="默认标定 YAML 配置路径，默认 <repo>/configs/calibration.yaml",
     )
     parser.add_argument(
+        "--web-root",
+        type=str,
+        default=None,
+        help="前端静态资源根目录，默认 analysis/web；可指向外置皮肤目录免重打包",
+    )
+    parser.add_argument(
         "--window",
         choices=list(WINDOW_MODES),
         default="auto",
@@ -856,6 +889,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         parser.error("--runs-root 不能为空")
     if not args.default_calib.strip():
         parser.error("--default-calib 不能为空")
+    if args.web_root is not None and not args.web_root.strip():
+        parser.error("--web-root 不能为空")
     window_size = (1440, 920)
     if args.window_size.strip():
         raw = args.window_size.strip().lower().replace("x", " ").replace("*", " ").replace(",", " ")
@@ -874,6 +909,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             port=args.port,
             runs_root=args.runs_root,
             default_calib=args.default_calib,
+            web_root=args.web_root,
             browser_only=bool(args.browser_only),
             no_open=bool(args.no_open),
             window_mode=args.window,

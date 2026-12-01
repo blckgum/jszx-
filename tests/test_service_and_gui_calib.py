@@ -769,13 +769,14 @@ class TestAnalysisServiceAndBackend(unittest.TestCase):
             demo_dir.mkdir(parents=True, exist_ok=True)
             demo_mp4 = demo_dir / "real_crosswalk.mp4"
             demo_mp4.write_bytes(b"real-demo")
-            demo_calib = demo_dir / "calib_real.yaml"
+            demo_calib = demo_dir / "calib_real_crosswalk.yaml"
             demo_calib.write_text(calib_yaml.read_text(encoding="utf-8"), encoding="utf-8")
             with mock.patch("pathlib.Path.cwd", return_value=root):
                 presets_with_demo = svc.list_presets()
             demo_videos = [v for v in presets_with_demo["videos"] if v["path"] == str(demo_mp4.resolve())]
             self.assertEqual(len(demo_videos), 1)
             self.assertFalse(demo_videos[0]["is_fixture"])
+            self.assertEqual(demo_videos[0].get("calib_path"), str(demo_calib.resolve()))
             self.assertIn(str(demo_calib.resolve()), {c["path"] for c in presets_with_demo["calibs"]})
 
             server = create_http_server(svc, host="127.0.0.1", port=0)
@@ -2262,6 +2263,58 @@ class TestSettingsStoreAndWeightResolution(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "bad uvicorn config"):
                     desktop._bind_fastapi_uvicorn_server(svc, "127.0.0.1", 59993)
             fake_sock.close.assert_called_once()
+
+    def test_relative_repo_video_resolution_and_missing_local_file_404(self):
+        from analysis.pipeline import parse_video_source
+        from analysis.service import create_http_server
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fake_repo = root / "repo"
+            outside_cwd = root / "outside"
+            (fake_repo / "data").mkdir(parents=True)
+            outside_cwd.mkdir(parents=True)
+            rel_vid = fake_repo / "data" / "clip.mp4"
+            rel_vid.write_bytes(b"video-bytes")
+
+            with mock.patch("analysis.pipeline._REPO_ROOT", fake_repo), \
+                    mock.patch("pathlib.Path.cwd", return_value=outside_cwd):
+                src, label, is_live = parse_video_source("data/clip.mp4")
+            self.assertFalse(is_live)
+            self.assertEqual(Path(src).resolve(), rel_vid.resolve())
+            self.assertEqual(Path(label).resolve(), rel_vid.resolve())
+
+            cal = _sample_calibrator()
+            cal_path = root / "calib.yaml"
+            cal.to_yaml(cal_path)
+            runs_root = root / "runs"
+            svc = AnalysisService(runs_root=runs_root, default_calib=cal_path)
+
+            with self.assertRaises(FileNotFoundError):
+                svc.start_job(str(root / "missing.mp4"), demo=True)
+            self.assertFalse(any(runs_root.glob("job-*")))
+
+            ok_vid = root / "ok.mp4"
+            ok_vid.write_bytes(b"ok")
+            with self.assertRaises(FileNotFoundError):
+                svc.start_job(str(ok_vid), weights=str(root / "no_weights.pt"), demo=True)
+
+            server = create_http_server(svc, host="127.0.0.1", port=0)
+            port = server.server_address[1]
+            thread = threading.Thread(target=server.serve_forever, daemon=True)
+            thread.start()
+            try:
+                status, body = _http_json(
+                    f"http://127.0.0.1:{port}/api/jobs",
+                    method="POST",
+                    payload={"source": str(root / "missing.mp4"), "demo": True},
+                )
+                self.assertEqual(status, 404)
+                self.assertIn("未找到本地视频文件", body.get("error", ""))
+                self.assertFalse(any(runs_root.glob("job-*")))
+            finally:
+                server.shutdown()
+                server.server_close()
 
 
 if __name__ == "__main__":

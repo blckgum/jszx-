@@ -2489,7 +2489,12 @@
                 "作业 " + statusObj.job_id + " · 已结束 (" + statusObj.status + " · " + curFrames + " 帧)";
             }
           }
-          stopLiveJobPolling({ preserveFrame: true });
+          var shouldPreserveFrame = !(
+            statusObj.status === "failed" &&
+            curFrames === 0 &&
+            !statusObj.has_latest_frame
+          );
+          stopLiveJobPolling({ preserveFrame: shouldPreserveFrame });
           if (!state.liveJob.notifiedDone) {
             state.liveJob.notifiedDone = true;
             if (statusObj.status === "completed") {
@@ -2656,14 +2661,26 @@
       dom.jobWeights.appendChild(defOpt);
 
       var weights = Array.isArray(sys.weights) ? sys.weights : [];
+      var formatCompactPathLabel = function (rawPath) {
+        var text = String(rawPath || "").trim();
+        if (!text || text.length <= 34) return text;
+        var parts = text.split(/[\\/]+/).filter(Boolean);
+        if (parts.length >= 2) {
+          return parts.slice(-2).join("/");
+        }
+        return text.slice(-34);
+      };
+
       weights.forEach(function (w) {
         var opt = document.createElement("option");
         if (typeof w === "string") {
           opt.value = w;
-          opt.textContent = w;
+          opt.title = w;
+          opt.textContent = formatCompactPathLabel(w);
         } else if (w && typeof w === "object") {
           opt.value = w.path || w.label || "";
-          opt.textContent = w.label || w.path || "";
+          opt.title = w.path || w.label || "";
+          opt.textContent = formatCompactPathLabel(w.label || w.path || "");
         }
         if (opt.value) {
           dom.jobWeights.appendChild(opt);
@@ -2685,7 +2702,8 @@
         if (!hasOption) {
           var extra = document.createElement("option");
           extra.value = resolvedWeights;
-          extra.textContent = resolvedWeights;
+          extra.title = resolvedWeights;
+          extra.textContent = formatCompactPathLabel(resolvedWeights);
           dom.jobWeights.appendChild(extra);
         }
         dom.jobWeights.value = resolvedWeights;
@@ -2899,7 +2917,8 @@
       fetchJson("/api/runs/" + encodeURIComponent(runId) + "/events"),
       fetchJson("/api/runs/" + encodeURIComponent(runId) + "/conflicts?limit=5000"),
       fetchJson("/api/runs/" + encodeURIComponent(runId) + "/speeds?limit=5000"),
-      fetchJson("/api/runs/" + encodeURIComponent(runId) + "/timeline?max_points=2000").catch(function () { return null; })
+      fetchJson("/api/runs/" + encodeURIComponent(runId) + "/timeline?max_points=2000").catch(function () { return null; }),
+      fetchJson("/api/runs/" + encodeURIComponent(runId) + "/charts").catch(function () { return null; })
     ])
       .then(function (results) {
         if (reqToken !== state.historyReqToken || state.selectedRunId !== runId) {
@@ -2909,6 +2928,11 @@
         var tl = results[4];
         dataset.timelinePoints = (tl && Array.isArray(tl.points) && tl.points.length > 0) ? tl.points : null;
         state.historyData = dataset;
+        var chartsRes = results[5];
+        if (chartsRes && Array.isArray(chartsRes.charts)) {
+          state.chartsByRun[runId] = chartsRes.charts;
+          renderHistoryChartsGallery(runId, chartsRes.charts);
+        }
         syncHistoryReplayButton(runId, results[0]);
         renderHistorySummary(dataset);
         renderHistoryTimeline(dataset);
@@ -4183,16 +4207,47 @@
     dom.jobCalib.value = path;
   }
 
+  function extractPathStemLower(rawPath) {
+    var parts = String(rawPath || "").split(/[\\/]+/).filter(Boolean);
+    var base = parts.length ? parts[parts.length - 1] : "";
+    return base.replace(/\.[^.]+$/, "").toLowerCase();
+  }
+
+  function findMatchingCalibPath(videoItem, calibs) {
+    if (videoItem && typeof videoItem.calib_path === "string" && videoItem.calib_path) {
+      return videoItem.calib_path;
+    }
+    var videoPath = videoItem && typeof videoItem === "object" ? videoItem.path : videoItem;
+    var stem = extractPathStemLower(videoPath);
+    if (!stem || !Array.isArray(calibs) || !calibs.length) return "";
+    var expectedCalib = "calib_" + stem;
+    for (var i = 0; i < calibs.length; i += 1) {
+      var cPath = calibs[i] && calibs[i].path ? calibs[i].path : "";
+      var cStem = extractPathStemLower(cPath);
+      if (cStem === expectedCalib || cStem === stem) {
+        return cPath;
+      }
+    }
+    return "";
+  }
+
   function renderVideoPresetChips(container, videos, onSelect) {
     if (!container) return;
     container.textContent = "";
+    if (!Array.isArray(videos) || videos.length === 0) {
+      var hint = document.createElement("span");
+      hint.className = "preset-empty-hint";
+      hint.textContent = "未检测到本地样例视频，可手动输入路径或浏览文件，或运行 python scripts/fetch_demo_videos.py 获取样例";
+      container.appendChild(hint);
+      return;
+    }
     videos.forEach(function (v) {
       var btn = document.createElement("button");
       btn.type = "button";
       btn.className = "preset-chip";
       btn.textContent = v.label || v.path;
       btn.addEventListener("click", function () {
-        onSelect(v.path);
+        onSelect(v.path, v);
       });
       container.appendChild(btn);
     });
@@ -4203,10 +4258,15 @@
       .then(function (data) {
         state.presets = data;
         var videos = (data && data.videos) || [];
+        var calibs = (data && data.calibs) || [];
 
-        renderVideoPresetChips(dom.presetVideosList, videos, function (path) {
+        renderVideoPresetChips(dom.presetVideosList, videos, function (path, videoItem) {
           dom.jobSource.value = path;
           dom.jobSource.dispatchEvent(new Event("input", { bubbles: true }));
+          var matched = findMatchingCalibPath(videoItem || path, (state.presets && state.presets.calibs) || calibs);
+          if (matched) {
+            selectOrAppendCalibOption(matched);
+          }
           dom.jobSource.focus();
         });
 
@@ -4220,7 +4280,6 @@
 
         var prevCalib = dom.jobCalib.value;
         dom.jobCalib.textContent = "";
-        var calibs = (data && data.calibs) || [];
         calibs.forEach(function (c) {
           var opt = document.createElement("option");
           opt.value = c.path;
@@ -4235,6 +4294,12 @@
         }
         if (!dom.jobSource.value && videos.length > 0) {
           dom.jobSource.value = videos[0].path;
+          if (!prevCalib) {
+            var firstCalib = findMatchingCalibPath(videos[0], calibs);
+            if (firstCalib) {
+              selectOrAppendCalibOption(firstCalib);
+            }
+          }
         }
         if (dom.calibSource && !dom.calibSource.value && videos.length > 0) {
           dom.calibSource.value = videos[0].path;
@@ -4718,15 +4783,6 @@
           dom.btnCalibExtract.textContent = "提取标定帧";
         }
         resetCalibValidationBadge();
-        var nextSrc = dom.calibSource.value.trim();
-        if (state.calibLoadedSource && state.calibLoadedSource !== nextSrc && widgets.calibCanvas) {
-          if (typeof widgets.calibCanvas.clearPoints === "function") {
-            widgets.calibCanvas.clearPoints();
-          }
-          if (typeof widgets.calibCanvas.clearParkingZones === "function") {
-            widgets.calibCanvas.clearParkingZones();
-          }
-        }
       };
       dom.calibSource.addEventListener("input", onCalibSourceInput);
       dom.calibSource.addEventListener("change", onCalibSourceInput);
@@ -4886,7 +4942,10 @@
       resetCalibValidationBadge: resetCalibValidationBadge,
       extractCalibrationFrame: extractCalibrationFrame,
       previewCalibration: previewCalibration,
-      renderHistoryTables: renderHistoryTables
+      renderHistoryTables: renderHistoryTables,
+      loadPresets: loadPresets,
+      selectOrAppendCalibOption: selectOrAppendCalibOption,
+      setCalibTool: setCalibTool
     };
   }
 

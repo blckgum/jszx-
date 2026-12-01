@@ -76,6 +76,18 @@ class TestFastapiBackendContract(unittest.TestCase):
         self.assertEqual(self.client.get("/next/missing.js").status_code, 404)
         self.assertEqual(self.client.get("/api/jobs/nope/tracks").status_code, 404)
 
+    def test_runs_charts_listing_and_no_store_header(self):
+        runs_dir = self.root / "runs" / "run-fa-charts"
+        (runs_dir / "charts").mkdir(parents=True)
+        (runs_dir / "summary.json").write_text('{"frames_processed": 1}', encoding="utf-8")
+        (runs_dir / "charts" / "fig01.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+        resp = self.client.get("/api/runs/run-fa-charts/charts")
+        self.assertEqual(resp.status_code, 200)
+        self.assertEqual(resp.headers.get("cache-control"), "no-store")
+        data = resp.json()
+        self.assertEqual(len(data["charts"]), 1)
+        self.assertEqual(data["charts"][0]["name"], "fig01.png")
+
     def test_frames_websocket_rejects_unknown_job(self):
         from starlette.websockets import WebSocketDisconnect
 

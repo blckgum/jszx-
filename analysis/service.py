@@ -1353,6 +1353,33 @@ class AnalysisService:
 
         videos = sorted(seen_videos.values(), key=lambda item: (item["label"], item["path"]))
         calibs = sorted(seen_calibs.values(), key=lambda item: (item["label"], item["path"]))
+
+        calibs_by_stem: Dict[str, str] = {}
+        for cpath in seen_calibs:
+            calibs_by_stem.setdefault(cpath.stem.lower(), str(cpath))
+
+        for item in videos:
+            vpath = Path(item["path"])
+            vstem = vpath.stem
+            matched_calib: Optional[str] = None
+            for cand_name in (
+                f"calib_{vstem}.yaml",
+                f"calib_{vstem}.yml",
+                f"{vstem}.yaml",
+                f"{vstem}.yml",
+            ):
+                cand = (vpath.parent / cand_name).resolve()
+                if cand in seen_calibs or cand.is_file():
+                    matched_calib = str(cand)
+                    break
+            if matched_calib is None:
+                matched_calib = (
+                    calibs_by_stem.get(f"calib_{vstem.lower()}")
+                    or calibs_by_stem.get(vstem.lower())
+                )
+            if matched_calib is not None:
+                item["calib_path"] = matched_calib
+
         return {
             "videos": videos,
             "calibs": calibs,
@@ -1380,7 +1407,13 @@ class AnalysisService:
 
         target_path: Optional[Path] = None
         if calib_path is not None:
-            target_path = Path(calib_path).expanduser().resolve()
+            raw_calib = Path(calib_path).expanduser()
+            if not raw_calib.is_absolute():
+                cwd_calib = raw_calib.resolve()
+                repo_calib = (REPO_ROOT / raw_calib).resolve()
+                target_path = cwd_calib if cwd_calib.is_file() or not repo_calib.is_file() else repo_calib
+            else:
+                target_path = raw_calib.resolve()
         elif self.default_calib.is_file():
             target_path = self.default_calib
 
@@ -1477,7 +1510,7 @@ class AnalysisService:
         pipeline_factory: Optional[Callable[..., Any]] = None,
     ) -> dict:
         """校验参数并在后台线程启动实时/离线视频冲突感知作业。"""
-        _, src_label, _ = parse_video_source(source)
+        parsed_src, src_label, is_live = parse_video_source(source)
         if max_frames is not None and (type(max_frames) is not int or max_frames < 0):
             raise ValueError("max_frames 必须是 >= 0 的整数")
         if conf is not None and (
@@ -1510,6 +1543,7 @@ class AnalysisService:
 
         # 未显式指定权重时按"用户保存 > 自动发现 > 仓库默认"解析，让打包后的程序
         # 只要用户设置过一次就能复用；全都缺失时退回仓库默认路径，由模型加载层报错。
+        explicit_weights = False
         resolved_weights = weights
         if resolved_weights is not None:
             if not isinstance(resolved_weights, (str, os.PathLike)) or not isinstance(
@@ -1518,9 +1552,17 @@ class AnalysisService:
                 raise ValueError("weights 必须为路径字符串、PathLike 或 None")
             if is_blank_path(resolved_weights):
                 resolved_weights = None
+            else:
+                explicit_weights = True
         if resolved_weights is None:
             resolved_weights = self.resolve_default_weights() or str(DEFAULT_WEIGHTS)
         weights = str(resolved_weights)
+
+        if pipeline_factory is None:
+            if not is_live and not Path(str(parsed_src)).is_file():
+                raise FileNotFoundError(f"未找到本地视频文件: {parsed_src}")
+            if explicit_weights and not Path(weights).is_file():
+                raise FileNotFoundError(f"未找到指定检测权重文件: {weights}")
 
         resolved_calib = self._resolve_job_calibrator(
             calibrator=calibrator,
@@ -2181,6 +2223,31 @@ class AnalysisService:
             "charts": charts,
         }
 
+    def list_run_charts(self, run_id: str) -> dict:
+        """列举指定运行记录 charts/ 目录下已生成的 .png 图表文件。"""
+        run_dir = self._resolve_run_dir(run_id)
+        charts_dir = (run_dir / "charts").resolve()
+        if charts_dir == run_dir or not charts_dir.is_relative_to(run_dir):
+            raise ValueError(f"非法的图表目录路径: {run_id}")
+        charts = []
+        if charts_dir.is_dir():
+            for p in sorted(
+                charts_dir.iterdir(),
+                key=lambda item: (
+                    0 if item.name == "run_speed_timeline.png" else (1 if item.name == "run_risk_timeline.png" else 2),
+                    item.name,
+                ),
+            ):
+                if p.is_file() and p.suffix.lower() == ".png":
+                    charts.append({
+                        "name": p.name,
+                        "url": f"/api/runs/{run_id}/charts/{p.name}",
+                    })
+        return {
+            "run_id": run_id,
+            "charts": charts,
+        }
+
     def resolve_run_chart_file(self, run_id: str, filename: str) -> Path:
         """严格校验并返回 run_dir/charts 下单层 .png 图表路径。"""
         clean_name = _validate_single_segment_filename(filename, label="图表文件名")
@@ -2639,6 +2706,9 @@ def create_http_server(
                 if len(segments) >= 4 and segments[0] == "api" and segments[1] == "runs" and segments[3] in ("export", "charts"):
                     run_id = segments[2]
                     sub = segments[3]
+                    if len(segments) == 4 and sub == "charts":
+                        self._send_json(HTTPStatus.OK, service.list_run_charts(run_id))
+                        return
                     if len(segments) != 5:
                         raise ValueError("非法的运行资源路径（禁止空路径或多级目录穿越）")
                     filename = segments[4]
@@ -2718,6 +2788,9 @@ def create_http_server(
                             HTTPStatus.OK,
                             service.get_run_timeline(run_id, max_points=max_points),
                         )
+                        return
+                    if sub == "charts":
+                        self._send_json(HTTPStatus.OK, service.list_run_charts(run_id))
                         return
                     if sub == "frame":
                         frame_index = self._parse_int_query(query, "index", 0)
@@ -2930,6 +3003,7 @@ def create_fastapi_app(service: Optional[AnalysisService] = None):
             content=_json_dumps(payload),
             status_code=status_code,
             media_type="application/json; charset=utf-8",
+            headers={"Cache-Control": "no-store"},
         )
 
     def _raise_http(exc: Exception) -> None:
@@ -3172,6 +3246,13 @@ def create_fastapi_app(service: Optional[AnalysisService] = None):
                 media_type=media_type,
                 headers=headers,
             )
+        except Exception as exc:
+            _raise_http(exc)
+
+    @app.get("/api/runs/{run_id}/charts")
+    def run_charts_list(run_id: str):
+        try:
+            return _json_response(svc.list_run_charts(run_id))
         except Exception as exc:
             _raise_http(exc)
 
