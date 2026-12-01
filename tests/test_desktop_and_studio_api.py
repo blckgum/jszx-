@@ -1089,6 +1089,7 @@ class TestStandaloneDesktopHost(unittest.TestCase):
                         runs_root=runs_dir,
                         default_calib=calib_file,
                         app_data_dir=app_dir,
+                        window_mode="browser",
                     )
 
                 th = threading.Thread(target=_run_host, daemon=True)
@@ -1188,6 +1189,7 @@ class TestStandaloneDesktopHost(unittest.TestCase):
                     runs_root=runs_dir,
                     default_calib=calib_file,
                     app_data_dir=app_dir,
+                    window_mode="browser",
                 )
             self.assertEqual(rc, 0)
             self.assertFalse(stale_inst.exists())
@@ -1278,6 +1280,7 @@ class TestStandaloneDesktopHost(unittest.TestCase):
                     runs_root=runs_dir,
                     default_calib=calib_file,
                     app_data_dir=app_dir_2,
+                    window_mode="browser",
                 )
             self.assertNotEqual(rc, 0)
             self.assertEqual(rc, 1)
@@ -1357,6 +1360,7 @@ class TestStandaloneDesktopHost(unittest.TestCase):
                         runs_root=runs_dir,
                         default_calib=calib_file,
                         app_data_dir=app_dir,
+                        window_mode="browser",
                     )
 
                 th = threading.Thread(target=_run_host, daemon=True)
