@@ -1311,6 +1311,116 @@ class TestStandaloneDesktopHost(unittest.TestCase):
             t2.join(timeout=5.0)
             self.assertEqual(active["max_active"], 1)
 
+    def test_desktop_keeps_running_when_edge_launcher_exits_zero_with_active_profile(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            app_dir = root / "appdata"
+            runs_dir = root / "runs"
+            runs_dir.mkdir()
+            calib_file = root / "calib.yaml"
+            RoadCalibrator(
+                [(200.0, 120.0), (600.0, 120.0), (760.0, 520.0), (40.0, 520.0)],
+                8.0,
+                24.0,
+            ).to_yaml(calib_file)
+
+            fake_edge = root / "msedge.exe"
+            fake_edge.write_bytes(b"edge")
+            profile_active = {"value": True}
+            proc_started = threading.Event()
+
+            class _HandOffProc:
+                def __init__(self):
+                    self.returncode = 0
+                    proc_started.set()
+
+                def poll(self):
+                    return 0
+
+                def terminate(self):
+                    return None
+
+                def wait(self, timeout=None):
+                    return 0
+
+            host_result = {}
+            with mock.patch("analysis.desktop.find_chromium_app_binary", return_value=fake_edge), \
+                    mock.patch("analysis.desktop.subprocess.Popen", return_value=_HandOffProc()), \
+                    mock.patch(
+                        "analysis.desktop._is_chromium_profile_active",
+                        side_effect=lambda _p: profile_active["value"],
+                    ):
+                def _run_host():
+                    host_result["rc"] = desktop_mod.run_desktop(
+                        host="127.0.0.1",
+                        port=0,
+                        runs_root=runs_dir,
+                        default_calib=calib_file,
+                        app_data_dir=app_dir,
+                    )
+
+                th = threading.Thread(target=_run_host, daemon=True)
+                th.start()
+                self.assertTrue(proc_started.wait(timeout=5.0))
+                time.sleep(0.45)
+                self.assertTrue(th.is_alive())
+                inst_data = json.loads((app_dir / "instance.json").read_text(encoding="utf-8"))
+                st_health, health = _http_json(f"{inst_data['url'].rstrip('/')}/api/health")
+                self.assertEqual(st_health, 200)
+                self.assertEqual(health["status"], "ok")
+
+                profile_active["value"] = False
+                th.join(timeout=5.0)
+                self.assertFalse(th.is_alive())
+                self.assertEqual(host_result.get("rc"), 0)
+                self.assertFalse((app_dir / "instance.json").exists())
+
+    def test_chromium_profile_active_and_fastapi_missing_fails_even_with_live_instance(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            profile_dir = root / "browser_profile"
+            profile_dir.mkdir()
+            self.assertFalse(desktop_mod._is_chromium_profile_active(profile_dir))
+
+            if os.name == "nt":
+                lock_file = profile_dir / "lockfile"
+                lock_file.write_bytes(b"")
+                self.assertFalse(desktop_mod._is_chromium_profile_active(profile_dir))
+                orig_open = builtins.open
+
+                def _locked_open(path, *args, **kwargs):
+                    if Path(path) == lock_file:
+                        raise PermissionError(13, "sharing violation")
+                    return orig_open(path, *args, **kwargs)
+
+                with mock.patch("builtins.open", side_effect=_locked_open):
+                    self.assertTrue(desktop_mod._is_chromium_profile_active(profile_dir))
+
+            app_dir = root / "appdata"
+            app_dir.mkdir()
+            (app_dir / "instance.json").write_text(
+                json.dumps({"pid": 12345, "host": "127.0.0.1", "port": 8000, "url": "http://127.0.0.1:8000/"}),
+                encoding="utf-8",
+            )
+            calib_file = root / "calib.yaml"
+            RoadCalibrator(
+                [(200.0, 120.0), (600.0, 120.0), (760.0, 520.0), (40.0, 520.0)],
+                8.0,
+                24.0,
+            ).to_yaml(calib_file)
+            with mock.patch("analysis.desktop._is_health_ok", return_value=True), \
+                    mock.patch("analysis.desktop._is_fastapi_backend_available", return_value=False):
+                with self.assertRaises(desktop_mod._MissingFastApiBackendError):
+                    desktop_mod.run_desktop(
+                        host="127.0.0.1",
+                        port=0,
+                        runs_root=root / "runs",
+                        default_calib=calib_file,
+                        app_data_dir=app_dir,
+                        no_open=True,
+                        backend="fastapi",
+                    )
+
     def test_frontend_web_contract_and_zero_emoji(self):
         web_dir = REPO_ROOT / "analysis" / "web"
         html = (web_dir / "index.html").read_text(encoding="utf-8")

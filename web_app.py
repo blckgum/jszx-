@@ -44,6 +44,7 @@ _VALUE_FLAGS = frozenset({
     "--port",
     "--runs-root",
     "--default-calib",
+    "--web-root",
     "--backend",
     "--window",
     "--window-size",

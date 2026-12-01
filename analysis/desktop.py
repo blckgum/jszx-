@@ -161,7 +161,62 @@ def _build_app_mode_cmd(browser_exe: Path, url: str, profile_dir: Path) -> List[
         "--window-size=1440,920",
         "--no-first-run",
         "--no-default-browser-check",
+        "--disable-background-mode",
     ]
+
+
+def _is_chromium_profile_active(profile_dir: Path) -> bool:
+    """检测独立 browser_profile 目录是否仍有存活的 Edge/Chrome 进程占用。"""
+    if not profile_dir.is_dir():
+        return False
+    if os.name == "nt":
+        lock_path = profile_dir / "lockfile"
+        if not lock_path.is_file():
+            return False
+        try:
+            with open(lock_path, "rb"):
+                return False
+        except PermissionError:
+            return True
+        except OSError:
+            return False
+    singleton_lock = profile_dir / "SingletonLock"
+    if not singleton_lock.is_symlink():
+        return False
+    try:
+        target = os.readlink(singleton_lock)
+    except OSError:
+        return False
+    if "-" not in target:
+        return False
+    pid_str = target.rsplit("-", 1)[-1]
+    if not (pid_str.isascii() and pid_str.isdigit()):
+        return False
+    pid = int(pid_str)
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def _is_fastapi_backend_available() -> bool:
+    """检测 fastapi 与 uvicorn 可选后端依赖是否已安装（或已在 sys.modules 中提供）。"""
+    for mod_name in ("fastapi", "uvicorn"):
+        if mod_name in sys.modules:
+            continue
+        try:
+            if importlib.util.find_spec(mod_name) is None:
+                return False
+        except Exception:
+            return False
+    return True
 
 
 def _open_url(
@@ -524,6 +579,11 @@ def run_desktop(
     if not isinstance(backend, str) or backend.strip().lower() not in BACKEND_MODES:
         raise ValueError(f"backend 必须是 {'/'.join(BACKEND_MODES)} 之一")
     resolved_backend = backend.strip().lower()
+    if resolved_backend == "fastapi" and not _is_fastapi_backend_available():
+        raise _MissingFastApiBackendError(
+            "已指定 --backend fastapi，但未安装 fastapi/uvicorn 可选依赖；"
+            "请改用 --backend stdlib 或安装 fastapi 与 uvicorn。"
+        )
     effective_window_mode = resolve_window_mode(window_mode, browser_only=browser_only)
     if effective_window_mode == "webview" and not is_webview_available():
         raise RuntimeError(
@@ -649,6 +709,8 @@ def run_desktop(
                         logger=logger,
                     )
 
+            profile_dir = data_dir / "browser_profile"
+            detached_browser_active = False
             try:
                 while not shutdown_event.is_set():
                     if browser_proc is not None and browser_proc.poll() is not None:
@@ -659,11 +721,23 @@ def run_desktop(
                                 browser_exit_code,
                                 browser_exit_code & 0xFFFFFFFF,
                             )
+                            break
+                        if _is_chromium_profile_active(profile_dir):
+                            # Windows 下 Edge/Chrome 在交接给独立浏览器进程或既有 profile 实例后，
+                            # 初始 Popen 句柄会立即返回 0；只要 profile 锁仍活跃就保持后端服务存活。
+                            logger.info(
+                                "Browser launcher exited with return code 0; detached browser profile still active."
+                            )
+                            detached_browser_active = True
+                            browser_proc = None
                         else:
                             logger.info(
                                 "Browser app process exited with return code %s",
                                 browser_exit_code,
                             )
+                            break
+                    elif detached_browser_active and not _is_chromium_profile_active(profile_dir):
+                        logger.info("Detached browser profile closed; stopping desktop host.")
                         break
                     shutdown_event.wait(timeout=0.25)
             except KeyboardInterrupt:

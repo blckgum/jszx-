@@ -697,9 +697,7 @@
         this._palette = readThemePalette(this._probe);
 
         var self = this;
-        this._motionTracker = createReducedMotionTracker(function () {
-            self._syncAnimationLoop();
-        });
+        // Signal pipeline pulse runs below 0.6 Hz and is controlled by user pause/resume.
         this._unobserveTheme = observeThemeChanges(function () {
             self._palette = readThemePalette(self._probe);
             self._applyColors();
@@ -868,7 +866,7 @@
     };
 
     AnimatedSignalPipeline.prototype._applyStaticOrAnimatedPattern = function () {
-        var isStatic = this._paused || this._motionTracker.isReduced();
+        var isStatic = this._paused;
         for (var i = 0; i < this._segments.length; i += 1) {
             var seg = this._segments[i];
             if (isStatic) {
@@ -887,7 +885,7 @@
     };
 
     AnimatedSignalPipeline.prototype._syncAnimationLoop = function () {
-        var shouldRun = !this._destroyed && !this._paused && !this._motionTracker.isReduced();
+        var shouldRun = !this._destroyed && !this._paused;
         this._applyStaticOrAnimatedPattern();
 
         if (!shouldRun) {
@@ -905,7 +903,7 @@
 
         var self = this;
         function tick(now) {
-            if (self._destroyed || self._paused || self._motionTracker.isReduced()) {
+            if (self._destroyed || self._paused) {
                 self._rafId = null;
                 return;
             }
@@ -992,7 +990,6 @@
         }
         detachResizeObserver(this);
         this._unobserveTheme();
-        this._motionTracker.destroy();
         if (this._probe && this._probe.parentNode) {
             this._probe.parentNode.removeChild(this._probe);
         }
@@ -1654,16 +1651,8 @@
         this._palette = readThemePalette(this._probe);
 
         var self = this;
-        this._motionTracker = createReducedMotionTracker(function (isReduced) {
-            if (isReduced) {
-                self._stopLoop();
-                self._renderCurrent();
-                self._emitSimTelemetry(true);
-            } else {
-                self._syncLoop();
-            }
-        });
-        this._simTimeS = (this._userPaused || this._motionTracker.isReduced()) ? 1.55 : 0.35;
+        // Virtual road-twin physics simulation is controlled by user pause/resume, not OS reduced-motion.
+        this._simTimeS = this._userPaused ? 1.55 : 0.35;
         this._simFrameCount = Math.floor(this._simTimeS * 25 + 1e-9) + 1;
         this._lastEmittedRisk = -1;
         this._lastEmittedAlerts = -1;
@@ -2195,8 +2184,7 @@
     CampusRoadTwinCanvas.prototype._syncLoop = function () {
         var simActive = !this._destroyed &&
             this._mode === "simulation" &&
-            !this._userPaused &&
-            !this._motionTracker.isReduced();
+            !this._userPaused;
 
         if (!simActive) {
             this._stopLoop();
@@ -2213,8 +2201,7 @@
                     if (bgSelf._destroyed ||
                         bgSelf._mode !== "simulation" ||
                         bgSelf._userPaused ||
-                        !bgSelf._offscreenPaused ||
-                        bgSelf._motionTracker.isReduced()) {
+                        !bgSelf._offscreenPaused) {
                         bgSelf._stopBgLoop();
                         return;
                     }
@@ -2237,8 +2224,7 @@
             if (self._destroyed ||
                 self._mode !== "simulation" ||
                 self._userPaused ||
-                self._offscreenPaused ||
-                self._motionTracker.isReduced()) {
+                self._offscreenPaused) {
                 self._rafId = null;
                 return;
             }
@@ -2983,7 +2969,7 @@
         this._replayPrevTracks = Object.create(null);
         this._lastReplayFrameIdx = -1;
         if (this._mode === "simulation") {
-            this._simTimeS = (this._userPaused || this._motionTracker.isReduced()) ? 1.55 : 0.0;
+            this._simTimeS = this._userPaused ? 1.55 : 0.0;
             this._simFrameCount = Math.floor(this._simTimeS * 25 + 1e-9) + 1;
             this._lastEmittedRisk = -1;
             this._lastEmittedAlerts = -1;
@@ -2999,7 +2985,7 @@
     CampusRoadTwinCanvas.prototype.setScenario = function (id) {
         if (this._destroyed) return;
         this._scenarioId = id || "crosswalk_braking";
-        this._simTimeS = (this._userPaused || this._motionTracker.isReduced()) ? 1.55 : 0.0;
+        this._simTimeS = this._userPaused ? 1.55 : 0.0;
         this._simFrameCount = Math.floor(this._simTimeS * 25 + 1e-9) + 1;
         this._lastEmittedRisk = -1;
         this._lastEmittedAlerts = -1;
@@ -3008,6 +2994,7 @@
         this._seedInitialPetTrail();
         if (this._mode === "simulation") {
             this._stepSimulation(0, true);
+            this._syncLoop();
         }
     };
 
@@ -3228,7 +3215,6 @@
             this._intersectionObserver = null;
         }
         this._unobserveTheme();
-        this._motionTracker.destroy();
         if (this._probe && this._probe.parentNode) {
             this._probe.parentNode.removeChild(this._probe);
         }

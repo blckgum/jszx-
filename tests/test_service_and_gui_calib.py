@@ -1062,7 +1062,10 @@ class TestPipelineCtrvAnchorAndLiveDropIntegration(unittest.TestCase):
             self.assertIs(kw["live_drop_stale_frames"], True)
 
         # 验证 schema 校验兼容 ctrv 与新开关并拦截非法布尔/模型名。
-        from tests.test_schema import valid_configuration
+        try:
+            from tests.test_schema import valid_configuration
+        except ModuleNotFoundError:
+            from test_schema import valid_configuration
 
         cfg = valid_configuration()
         cfg["speed_model"] = "ctrv"

@@ -59,7 +59,10 @@ class TestLauncherArgv(unittest.TestCase):
 
         if importlib.util.find_spec("uvicorn") is None or importlib.util.find_spec("fastapi") is None:
             with tempfile.TemporaryDirectory() as tmp:
-                with self.assertRaises(SystemExit) as sys_exc:
+                with (
+                    mock.patch.object(desktop_mod, "get_app_data_dir", return_value=Path(tmp) / "appdata"),
+                    self.assertRaises(SystemExit) as sys_exc,
+                ):
                     desktop_mod.main([
                         "--no-open",
                         "--port", "0",
